@@ -27,10 +27,13 @@ if ($LASTEXITCODE) {throw 'CMake configure failed'}
 if ($LASTEXITCODE) {throw 'MSVC dependency scanner setup failed'}
 $targets=@('splash_cuda')
 if ($TestKernels) {$targets+='splash_ple_test'}
+if ($TestKernels) {$targets+='splash_video_test'}
 if ($HeadBench) {$targets+='splash_head_bench'}
 & cmake --build $build --target @targets -j $Jobs
 if ($LASTEXITCODE) {throw 'CUDA build failed'}
 if ($TestKernels) {
+  & "$build\splash_video_test.exe"
+  if ($LASTEXITCODE) {throw 'CUDA temporal patch verification failed'}
   & "$build\splash_ple_test.exe"
   if ($LASTEXITCODE) {throw 'CUDA PLE verification failed'}
 }

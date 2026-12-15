@@ -70,3 +70,18 @@ models.json
 /benchmarks/*
 !/benchmarks/results.csv
 !/benchmarks/README.md
+
+# Keep local video tools, clips and audio private
+/media-tools/
+*.m4v
+*.m2ts
+*.mpeg
+*.mpg
+*.flv
+*.ogv
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.srt
+*.vtt
