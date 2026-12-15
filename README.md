@@ -1,0 +1,132 @@
+# RUST-SPLASH
+
+**A Windows inference engine that brings Splash’s scheduling and Seppia’s CUDA decoding together in Rust.**
+
+> I asked **GTP 6.3 Astra** in continuous mode to refactor Seppia and Splash into one Rust-based engine. I wanted Splash to decide which request runs next and how much draft work to verify, while Seppia handles the GPU work. That became RUST-SPLASH.
+>
+> **Special thanks to GTP 6.3 Astra!**
+>
+> — linjian-ufo
+
+[Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
+
+RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image input and a 512K context window. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2 and target-model inference in C++ and CUDA. Both run in the same Windows process.
+
+## What each project contributes
+
+| Component | What it does |
+| --- | --- |
+| [Splash scheduler in Rust](src/scheduler.rs) | Gives interactive work priority. A request blocked by higher-priority work moves up one level for every 10 seconds of waiting. Idle models release GPU memory and reload on demand. |
+| [VerifyBudget and StepCosts in Rust](src/budget.rs) | Learns how often the target accepts draft candidates and estimates the time needed for one more verification row. The controller uses these estimates to choose the verification budget. |
+| [Seppia DFlash2](vendor/seppia/src/models/qwen4/spec.cpp) | Verifies candidate tokens on the GPU and feeds actual results and timings back to the Rust controller. |
+| [Format-specific CUDA kernels](vendor/seppia/src/models/qwen4/kernels.cu) | Uses supported Q8_0 and Q5_1 per-layer embedding layouts for direct GPU reads and fused conversion. The draft output optimization leaves the target model weights unchanged. |
+| [Native bridge](native/bridge.cpp) | Connects the Rust service to the CUDA library in process, including streaming, cancellation and model loading. |
+
+## Performance on an RTX 4090 D 48 GB
+
+The table shows generation speed in tokens per second for six Qwen4-35B-A3B profiles. Each engine answered the same 80 prompts twice per profile. The change column compares mixed-task throughput with the corresponding Seppia run.
+
+| Profile | Weight format | Seppia | RUST-SPLASH | Change | Rust general | Rust code |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Q8_K_XL | 341.58 | **347.38** | +1.70% | 321.25 | 514.26 |
+| 2 | Q8_K_XL | 346.09 | **351.18** | +1.47% | 322.84 | 526.06 |
+| 6 | Q8_0 | 347.28 | **359.44** | +3.50% | 329.96 | 546.36 |
+| 7 | Q8_0 | 348.50 | **354.93** | +1.84% | 326.60 | 527.15 |
+| 8 | AD-IQ4_XS | 456.30 | **482.37** | +5.71% | 441.68 | 750.31 |
+| 9 | Q8_0 | 345.62 | **360.21** | +4.22% | 330.49 | 549.41 |
+
+On this system, mixed-task throughput improved by **1.47% to 5.71%**. Profile 8 reached **482.37 tok/s overall** and **750.31 tok/s on code tasks**. Code-only throughput was slightly lower than Seppia for profiles 1 and 7. Outputs differed on some prompts.
+
+The [benchmark report](benchmarks/README.md) covers methodology, matching outputs, end-to-end throughput and a separate near-512K test. The results come from the original local Rust + CUDA build. Your checkpoint, prefill settings, prompt and available GPU memory will affect the result.
+
+> **License notice** · Seppia and its derivatives are covered by the [Business Source License 1.1](vendor/seppia/LICENSE). Review the Additional Use Grant before production use. Splash components retain the [Apache License 2.0](LICENSE-Splash).
+
+## Build and run
+
+### 1. Build on Windows
+
+Use a short checkout path and install the following prerequisites.
+
+- The tested configuration uses a single RTX 4090 D 48 GB with a CUDA 13.5 compatible driver. The build targets compute capability 8.9.
+- Visual Studio 2022 with the x64 C++ tools and Windows SDK
+- Rust for the MSVC target with Edition 2024 support
+- PowerShell 7, CMake 3.28 or later, Ninja and Python 3.11 or later
+
+```powershell
+git clone https://github.com/linjian-ufo/RUST-SPLASH.git
+Set-Location RUST-SPLASH
+pwsh -NoProfile -File .\tools\build.ps1 -Jobs 6
+```
+
+The build downloads the required CUDA 13.5 Update 1 components to `.cuda/`, checks the archive hashes, runs Rust and GPU tests, and stages the runtime in `dist/`. Add `-Offline` once the SDK and Rust dependencies are cached.
+
+### 2. Configure your model
+
+Supply your own GGUF weights, compatible DFlash2 draft and vision projector. Edit `dist/models.json` after building. Keep only entries you intend to use and replace the example paths with your own. For a split model, point to the first shard and keep all shards in the same directory.
+
+```json
+[
+  {
+    "key": "8",
+    "id": "qwen4-local-8",
+    "label": "Qwen4-35B-A3B · AD-IQ4_XS",
+    "model": "D:/Models/profile-8/model.gguf",
+    "draft": "D:/Models/DFlash2",
+    "vision": "D:/Models/profile-8/mmproj.gguf"
+  }
+]
+```
+
+The `key` field is a short model selector. The draft directory must contain `config.json` and `model.safetensors`. Set `draft` or `vision` to `null` to omit that feature. Automatic prefill sizing uses memory estimates for the [six example profiles](config/models.example.json) when paths match. With custom paths, the engine uses backend defaults. To try the benchmark setting for profile 8, add `--prefill-chunk 8192` if there is sufficient free VRAM.
+
+### 3. Create a local API key and start the engine
+
+This example creates a random key under your Windows user profile only if the file does not exist. To use another single-line ASCII key file, pass its path to `serve --api-key-file`.
+
+```powershell
+$keyDir = Join-Path $env:APPDATA 'RUST-SPLASH'
+$keyFile = Join-Path $keyDir 'api-key.txt'
+[System.IO.Directory]::CreateDirectory($keyDir) | Out-Null
+if (-not (Test-Path -LiteralPath $keyFile)) {
+    $bytes = [byte[]]::new(32)
+    [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    [System.IO.File]::WriteAllText($keyFile, [Convert]::ToBase64String($bytes))
+}
+.\dist\splash.exe doctor
+.\dist\splash.exe serve --model 8 --host 127.0.0.1 --max-context 512K
+```
+
+The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
+
+The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images and generated output. Available memory depends on your model and other applications.
+
+### 4. Test the API
+
+Run this in a second PowerShell window. Requests accept the current model number or the ID reported by `/v1/models`.
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+$keyFile = Join-Path $env:APPDATA 'RUST-SPLASH/api-key.txt'
+$auth = @{ Authorization = 'Bearer ' + [System.IO.File]::ReadAllText($keyFile).Trim() }
+$id = (Invoke-RestMethod "$base/v1/models" -Headers $auth).data[0].id
+$payload = @{
+    model = $id
+    messages = @(@{
+        role = 'user'
+        content = 'What is 17 plus 25? Reply with the number only.'
+    })
+    reasoning_effort = 'none'
+    temperature = 0
+    max_tokens = 64
+} | ConvertTo-Json -Depth 8
+$result = Invoke-RestMethod "$base/v1/chat/completions" -Method Post -Headers $auth -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+$result.choices[0].message.content
+$stats = Invoke-RestMethod "$base/v1/stats" -Headers $auth
+$stats.splash.verify_budget
+```
+
+Inspect `$stats.splash.verify_budget` after generation to check the verification rounds and refits. The server also implements common fields for `/v1/responses`, `/v1/messages`, `/tokenize` and `/metrics`. See [HTTP handling](src/server.rs) and [request conversion](src/protocol.rs) for the supported behavior.
+
+## Credits
+
+RUST-SPLASH builds on [Splash](https://github.com/incoai/splash) and [Seppia](https://github.com/sfumato-ai/seppia). Thank you to both teams. [NOTICE.md](NOTICE.md) lists source revisions, modifications, licenses and third-party notices. Supply your own models and credentials.
