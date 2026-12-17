@@ -71,5 +71,5 @@ def stage(build_name):
     print('Runtime staged at',DIST)
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
-    ap.add_argument('name',default='cuda89-release',nargs='?')
+    ap.add_argument('name',default='cuda-release',nargs='?')
     stage(ap.parse_args().name)

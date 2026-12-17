@@ -35,6 +35,8 @@ pub enum Action {
     List,
     #[command(about = "Check model files, CUDA driver, runtime libraries and API key file")]
     Doctor,
+    #[command(about = "Run a CUDA kernel without loading a model or reading an API key")]
+    Gpu,
     #[command(about = "Stop an idle RUST-SPLASH server")]
     Stop {
         #[arg(long, default_value_t = 8080)]
@@ -87,6 +89,8 @@ pub struct Serve {
         help = "Disable Q8_0 to Q4 acceleration for the DFlash2 draft. Main model precision is unchanged"
     )]
     pub no_draft_q4: bool,
+    #[arg(long, conflicts_with_all = ["draft_model", "suffix"], help = "Disable draft weights for all profiles to reduce memory use")]
+    pub no_draft: bool,
     #[arg(long, help = "Combine DFlash2 with suffix matching for repeated text")]
     pub suffix: bool,
     #[arg(long, help = "Use linear DFlash2 verification instead of a tree")]
@@ -373,9 +377,12 @@ pub fn configure(models: &mut Vec<Model>, s: &Serve) -> Result<usize> {
     if let Some(path) = &s.draft_model {
         models[i].draft = Some(path.clone());
     }
-    if s.language_only {
-        for m in models.iter_mut() {
+    for m in models.iter_mut() {
+        if s.language_only {
             m.vision = None;
+        }
+        if s.no_draft {
+            m.draft = None;
         }
     }
     if let Some(path) = &s.lora {
@@ -403,6 +410,62 @@ mod tests {
         assert_eq!(duration("10m").unwrap().as_secs(), 600);
         assert!(duration("-2").is_err());
         assert_eq!(duration("off").unwrap(), Duration::ZERO);
+    }
+    #[test]
+    fn model_free_gpu_check_and_memory_options() {
+        assert!(matches!(
+            Cli::parse_from(["splash", "gpu"]).command,
+            Some(Action::Gpu)
+        ));
+        assert!(
+            Cli::try_parse_from(["splash", "serve", "--no-draft", "--draft-model", "draft"])
+                .is_err()
+        );
+        let Some(Action::Serve(s)) = Cli::parse_from([
+            "splash",
+            "serve",
+            "--language-only",
+            "--no-draft",
+            "--max-context",
+            "8K",
+            "--max-memory",
+            "6G",
+            "--prefill-chunk",
+            "512",
+        ])
+        .command
+        else {
+            unreachable!()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.gguf");
+        let mut header = [0u8; 2048];
+        header[..8].copy_from_slice(b"GGUF\x03\0\0\0");
+        std::fs::write(&path, header).unwrap();
+        let mut models = vec![Model {
+            key: "1".into(),
+            id: "test".into(),
+            label: "one".into(),
+            model: path.clone(),
+            vision: Some(dir.path().join("missing")),
+            draft: Some(dir.path().join("absent")),
+        }];
+        let mut other = models[0].clone();
+        other.key = "2".into();
+        other.id = "test-b".into();
+        models.push(other);
+        configure(&mut models, &s).unwrap();
+        for model in &models {
+            let cfg = model.native_config(&s, Some(7200));
+            assert!(cfg["draft"].is_null() && cfg["vision"].is_null());
+            assert_eq!(cfg["budget"], 6_u64 << 30);
+            assert_eq!(cfg["context"], 8192);
+            assert_eq!(cfg["chunk"], 512);
+        }
+        let Some(Action::Serve(normal)) = Cli::parse_from(["splash", "serve"]).command else {
+            unreachable!()
+        };
+        assert!(!normal.no_draft && !normal.language_only && normal.max_context == DEFAULT_CTX);
     }
     #[test]
     fn windows_prefill_selection() {

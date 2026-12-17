@@ -1,6 +1,6 @@
 # RUST-SPLASH
 
-**A Windows inference engine that brings Splash’s scheduling and Seppia’s CUDA decoding together in Rust.**
+**Rust + CUDA inference on Windows for NVIDIA GeForce RTX 30, 40 and 50 series, RTX workstations and compatible data center GPUs.**
 
 > I asked **GTP 6.3 Astra** in continuous mode to refactor Seppia and Splash into one Rust-based engine. I wanted Splash to decide which request runs next and how much draft work to verify, while Seppia handles the GPU work. That became RUST-SPLASH.
 >
@@ -8,9 +8,24 @@
 >
 > — linjian-ufo
 
-[Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
+[GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
 
-RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image and video input, and a 512K context window. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2 and target-model inference in C++ and CUDA. Both run in the same Windows process.
+RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image and video input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2 and target-model inference in C++ and CUDA. Both run in the same Windows process.
+
+## GPU support
+
+The default Windows build includes CUDA kernels for the **RTX 3060 through RTX 5090** and other NVIDIA GPUs in the same architecture families. CUDA selects a compatible kernel at runtime. RUST-SPLASH runs one model on one GPU at a time.
+
+| NVIDIA GPU examples | Architecture | Native target |
+| --- | --- | --- |
+| GeForce RTX 3060, 3060 Ti, 3070, 3080, 3090 · RTX A4000, A5000, A6000 | Ampere | `sm_86` |
+| GeForce RTX 4060, 4070, 4080, 4090, 4090 D · RTX 6000 Ada, L4, L40S | Ada Lovelace | `sm_89` |
+| GeForce RTX 5060, 5070, 5080, 5090 · RTX PRO 6000 Blackwell | Blackwell | `sm_120` |
+| A100, A30 · H100, H200 · B200 | Ampere · Hopper · Blackwell | `sm_80` · `sm_90` · `sm_100` |
+
+**Check your card** with `.\dist\splash.exe gpu` after building. It runs a CUDA kernel without weights or an API key. With limited VRAM, start with [the small-memory example](docs/GPU.md#start-with-less-vram). Large weights, draft models, vision and long context all consume memory.
+
+The benchmark machine is an RTX 4090 D 48 GB. The [GPU guide](docs/GPU.md) distinguishes compiled targets from hardware tests and explains how to build for one card. This backend requires NVIDIA CUDA.
 
 ## What each project contributes
 
@@ -43,9 +58,9 @@ Drag an MP4, MOV, MKV or WebM file into chat. Ask about a time range or compare 
 
 [Set up FFmpeg and local transcription](docs/VIDEO.md#set-up-video-input) · [Send a video via the API](docs/VIDEO.md#send-a-video-with-powershell) · [Measure end-to-end latency](docs/VIDEO.md#timing-and-tests)
 
-## Performance on an RTX 4090 D 48 GB
+## Measured performance
 
-The table shows generation speed in tokens per second for six Qwen4-35B-A3B profiles. Each engine answered the same 80 prompts twice per profile. The change column compares mixed-task throughput with the corresponding Seppia run.
+These results were measured on an RTX 4090 D 48 GB. The table shows generation speed in tokens per second for six Qwen4-35B-A3B profiles. Each engine answered the same 80 prompts twice per profile. The change column compares mixed-task throughput with the corresponding Seppia run.
 
 | Profile | Weight format | Seppia | RUST-SPLASH | Change | Rust general | Rust code |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -68,7 +83,7 @@ The [benchmark report](benchmarks/README.md) covers methodology, matching output
 
 Use a short checkout path and install the following prerequisites.
 
-- The tested configuration uses a single RTX 4090 D 48 GB with a CUDA 13.5 compatible driver. The build targets compute capability 8.9.
+- One [compatible NVIDIA GPU](#gpu-support) with a Windows driver that supports CUDA 13.5
 - Visual Studio 2022 with the x64 C++ tools and Windows SDK
 - Rust for the MSVC target with Edition 2024 support
 - PowerShell 7, CMake 3.28 or later, Ninja and Python 3.11 or later
@@ -77,13 +92,14 @@ Use a short checkout path and install the following prerequisites.
 git clone https://github.com/linjian-ufo/RUST-SPLASH.git
 Set-Location RUST-SPLASH
 pwsh -NoProfile -File .\tools\build.ps1 -Jobs 6
+.\dist\splash.exe gpu
 ```
 
-The build downloads the required CUDA 13.5 Update 1 components to `.cuda/`, checks the archive hashes, runs Rust and GPU tests, and stages the runtime in `dist/`. Add `-Offline` once the SDK and Rust dependencies are cached.
+The build downloads the required CUDA 13.5 Update 1 components to `.cuda/`, checks the archive hashes, runs Rust and GPU tests, and stages the runtime in `dist/`. The build also checks the CUDA code images in the DLL. Add `-Offline` once the SDK and Rust dependencies are cached. For a faster [single-architecture build](docs/GPU.md#choose-a-build), add `-CudaArch 86` for RTX 30, `-CudaArch 89` for RTX 40 or `-CudaArch 120` for RTX 50.
 
 ### 2. Configure your model
 
-Supply your own GGUF weights, compatible DFlash2 draft and vision projector. Edit `dist/models.json` after building. Keep only entries you intend to use and replace the example paths with your own. For a split model, point to the first shard and keep all shards in the same directory.
+Supply your own GGUF weights. DFlash2 draft weights and the vision projector are optional. Edit `dist/models.json` after building. Keep only entries you intend to use and replace the example paths with your own. For a split model, point to the first shard and keep all shards in the same directory.
 
 ```json
 [
@@ -118,6 +134,8 @@ if (-not (Test-Path -LiteralPath $keyFile)) {
 .\dist\splash.exe doctor
 .\dist\splash.exe serve --model 8 --host 127.0.0.1 --max-context 512K
 ```
+
+The 512K launch above suits large-memory cards. [Start with less VRAM](docs/GPU.md#start-with-less-vram) for an 8K text-only example and settings for adding the draft and vision back.
 
 The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images or videos, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
 

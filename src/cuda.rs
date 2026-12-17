@@ -42,7 +42,7 @@ type Run = unsafe extern "C" fn(
 );
 type Release = unsafe extern "C" fn(Ptr);
 pub struct LibraryApi {
-    _lib: Library,
+    lib: Library,
     open: Open,
     run: Run,
     close: Release,
@@ -75,9 +75,29 @@ impl LibraryApi {
                 new_flag: *lib.get(b"splash_flag\0")?,
                 cancel: *lib.get(b"splash_abort\0")?,
                 free: *lib.get(b"splash_free_flag\0")?,
-                _lib: lib,
+                lib,
             }))
         }
+    }
+    pub fn probe(&self) -> Result<String> {
+        type Probe = unsafe extern "C" fn(*mut u8, usize) -> i32;
+        let mut message = [0u8; 1024];
+        // SAFETY: gpu_probe.cu takes the byte capacity of the caller-owned buffer.
+        // The optional symbol is looked up only for the standalone GPU command.
+        let rc = unsafe {
+            let probe = self
+                .lib
+                .get::<Probe>(b"splash_gpu_probe\0")
+                .context("Rebuild the native DLL to enable the GPU self-test")?;
+            probe(message.as_mut_ptr(), message.len())
+        };
+        let end = message
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(message.len());
+        let text = String::from_utf8_lossy(&message[..end]);
+        ensure!(rc == 0, "{}", text);
+        Ok(text.into_owned())
     }
     pub fn flag(self: &Arc<Self>) -> Result<Arc<Flag>> {
         let ptr = NonNull::new(unsafe { (self.new_flag)() })

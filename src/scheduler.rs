@@ -1,5 +1,5 @@
 //! Windows implementation of Splash's admission, priority aging and idle release.
-//! One CUDA owner is intentional: these 512K profiles cannot share a 48 GiB card.
+//! A single CUDA owner releases the previous model before loading the next one.
 use crate::{
     config::{Model, Serve},
     cuda::{Engine, Flag, LibraryApi},
@@ -190,7 +190,7 @@ impl Fleet {
         if let (Some(free), Some(required)) = (free_mib, m.min_free_mib(&self.settings)) {
             ensure!(
                 free >= required,
-                "Only {} MiB of GPU memory is available. This configuration needs about {} MiB. Free some GPU memory and retry.",
+                "Free GPU memory is {} MiB. This 512K profile needs about {} MiB. Try a smaller model or restart with --max-context 8K --prefill-chunk 512 --language-only --no-draft.",
                 free,
                 required
             );

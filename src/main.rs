@@ -140,6 +140,10 @@ async fn main() -> Result<()> {
     if let Some(Action::Stop { port }) = cli.command {
         return stop(port);
     }
+    if let Some(Action::Gpu) = cli.command {
+        println!("{}", cuda::LibraryApi::load()?.probe()?);
+        return Ok(());
+    }
     let models = config::catalog(cli.config.as_deref())?;
     let settings = match cli.command.unwrap_or(Action::List) {
         Action::Serve(s) => s,
@@ -187,7 +191,7 @@ async fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Action::Stop { .. } => unreachable!(),
+        Action::Gpu | Action::Stop { .. } => unreachable!(),
     };
     serve(models, *settings).await
 }

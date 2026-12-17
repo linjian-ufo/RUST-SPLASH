@@ -37,6 +37,6 @@ if __name__=='__main__':
         raise RuntimeError('Unexpected NVIDIA 13.5.1 manifest. Check download before updating the pin.')
     manifest=json.loads(blob)
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        components='cuda_nvcc cuda_cudart cccl cuda_crt libnvvm libcublas cuda_nvml_dev cuda_nvtx cuda_profiler_api'
+        components='cuda_nvcc cuda_cudart cuda_cuobjdump cccl cuda_crt libnvvm libcublas cuda_nvml_dev cuda_nvtx cuda_profiler_api'
         list(pool.map(fetch,components.split()))
     print(SDK)

@@ -220,7 +220,9 @@ fn hw_codec(name: &str) -> Option<&'static str> {
         "h264" => "h264_cuvid",
         "hevc" => "hevc_cuvid",
         "av1" => "av1_cuvid",
-        "vp9" => "vp9_cuvid",
+        // Use FFmpeg's VP9 NVDEC path for both scaling modes. Some vp9_cuvid
+        // builds mark NV12 as RGB and the CPU scaler rejects those frames.
+        "vp9" => "vp9",
         "vp8" => "vp8_cuvid",
         "mpeg2video" => "mpeg2_cuvid",
         "mpeg4" => "mpeg4_cuvid",
@@ -246,11 +248,7 @@ fn frames(
 ) -> Result<Clip> {
     let mut c = ffmpeg()?;
     if !matches!(path, Decode::Cpu) {
-        let codec = if info.codec == "vp9" && matches!(path, Decode::CudaScale) {
-            "vp9"
-        } else {
-            hw_codec(&info.codec).context("NVDEC is unavailable for this video codec")?
-        };
+        let codec = hw_codec(&info.codec).context("NVDEC is unavailable for this video codec")?;
         c.args([
             "-hwaccel",
             "cuda",
@@ -264,9 +262,6 @@ fn frames(
             codec,
         ]);
     }
-    // Some VP9 CUVID builds mark NV12 as RGB with reserved transfer
-    // characteristics. The FFmpeg VP9 decoder's CUDA hwaccel path retains
-    // correct frame color metadata. GPU scaling still requires CUDA frames.
     let scale = match path {
         Decode::CudaScale => format!(
             "scale_cuda=w={}:h={}:format=nv12:interp_algo=bicubic,hwdownload,format=nv12",
@@ -644,4 +639,43 @@ pub fn transcribe(
         }
     }
     Ok(text)
+}
+
+/// Exercise NVDEC independently of FFmpeg's optional scale_cuda filter.
+#[cfg(test)]
+#[test]
+#[ignore = "requires VP9 NVDEC, FFmpeg with libvpx-vp9 and FFprobe"]
+fn vp9_nvdec_host_scaling() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("red.webm");
+    let created = command("ffmpeg")?
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=384x256:r=8:d=1",
+            "-c:v",
+            "libvpx-vp9",
+            "-threads",
+            "2",
+        ])
+        .arg(&path)
+        .status()?;
+    ensure!(created.success(), "Failed to create VP9 test clip");
+    let guard = super::Guard::new();
+    let info = probe(&path, &guard.0)?;
+    assert_eq!(info.codec, "vp9");
+    let opts = Options {
+        scene: false,
+        ..Default::default()
+    };
+    let plan = Plan::new(&info, &opts, 1024)?;
+    let clip = frames(&path, &info, &opts, &plan, Decode::CudaHost, &guard.0)?;
+    assert_eq!(clip.report["decoder"], "nvdec");
+    assert_eq!(clip.report["sampled_frames"], 2);
+    assert!(clip.pixels[0] > 200 && clip.pixels[1] < 40 && clip.pixels[2] < 40);
+    Ok(())
 }
