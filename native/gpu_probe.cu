@@ -1,5 +1,6 @@
 // A small, model-free launch from the shipping DLL. The probe uses the same
 // architecture list as ordinary Seppia kernels, independent of model files.
+#include "splash_export.h"
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstddef>
@@ -20,7 +21,7 @@ int failure(char* msg, std::size_t cap, const char* op, cudaError_t rc) noexcept
 }
 }  // namespace
 
-extern "C" __declspec(dllexport) int splash_gpu_probe(char* msg, std::size_t cap) noexcept {
+SPLASH_EXPORT int splash_gpu_probe(char* msg, std::size_t cap) noexcept {
     if (!msg || cap < 2) return 1;
     int device = 0;
     auto rc = cudaGetDevice(&device);

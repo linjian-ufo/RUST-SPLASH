@@ -1,6 +1,6 @@
 # RUST-SPLASH
 
-**Rust + CUDA inference on Windows for NVIDIA GeForce RTX 30, 40 and 50 series, RTX workstations and compatible data center GPUs.**
+**Rust + CUDA inference on Windows and Linux, with browser and API access from macOS. Supports compatible NVIDIA GeForce RTX 30, 40 and 50 series, workstation and data center GPUs.**
 
 > I asked **GTP 6.3 Astra** in continuous mode to refactor Seppia and Splash into one Rust-based engine. I wanted Splash to decide which request runs next and how much draft work to verify, while Seppia handles the GPU work. That became RUST-SPLASH.
 >
@@ -8,13 +8,31 @@
 >
 > — linjian-ufo
 
-[GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
+[Platforms](#platforms) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
 
-RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image and video input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2 and target-model inference in C++ and CUDA. Both run in the same Windows process.
+RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image, video and direct audio input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2 and target-model inference in C++ and CUDA. Both run in the same process.
+
+## Platforms
+
+| Platform | What runs here | Get started |
+| --- | --- | --- |
+| Windows x64 | CUDA inference, chat, API and Python tools | [Windows setup](#1-build-on-windows) |
+| Linux x86-64 | CUDA inference, chat, API and Python tools | [Linux setup](docs/PLATFORMS.md#build-on-linux) |
+| macOS · Apple silicon or Intel | Browser, microphone, file input, Python tools and API clients connected to a GPU host | [Connect from a Mac](docs/PLATFORMS.md#connect-from-a-mac) |
+
+On a Mac, use a Windows or Linux NVIDIA host for inference. There is no local Metal backend. Linux validation used Ubuntu 24.04 under WSL2. [See the test scope](docs/PLATFORMS.md#validation-scope).
+
+## Live listening
+
+Click **Live listening** in chat and choose a microphone, shared audio, a file or an external stream. Drop an audio-only MP4 to listen to the recording. Choose **Direct audio** on a video or live stream to ask about the picture and soundtrack together.
+
+A separate acoustic adapter feeds continuous features into Qwen4 during prefill. It skips the intermediate transcript. Optional filters help with background noise. For overlapping voices, try speaker focus with a three-second reference. Early preparation can reuse work started during a short pause.
+
+[Install the adapter](docs/AUDIO.md#install-on-the-gpu-host) · [Stream PCM and read events](docs/AUDIO.md#streaming-api) · [Send `input_audio`](docs/AUDIO.md#short-audio-questions) · [Listening results and limitations](docs/AUDIO.md#measured-listening-results)
 
 ## GPU support
 
-The default Windows build includes CUDA kernels for the **RTX 3060 through RTX 5090** and other NVIDIA GPUs in the same architecture families. CUDA selects a compatible kernel at runtime. RUST-SPLASH runs one model on one GPU at a time.
+The default portable build includes CUDA kernels for the **RTX 3060 through RTX 5090** and other NVIDIA GPUs in the same architecture families. CUDA selects a compatible kernel at runtime. RUST-SPLASH runs one model on one GPU at a time.
 
 | NVIDIA GPU examples | Architecture | Native target |
 | --- | --- | --- |
@@ -23,7 +41,7 @@ The default Windows build includes CUDA kernels for the **RTX 3060 through RTX 5
 | GeForce RTX 5060, 5070, 5080, 5090 · RTX PRO 6000 Blackwell | Blackwell | `sm_120` |
 | A100, A30 · H100, H200 · B200 | Ampere · Hopper · Blackwell | `sm_80` · `sm_90` · `sm_100` |
 
-**Check your card** with `.\dist\splash.exe gpu` after building. It runs a CUDA kernel without weights or an API key. With limited VRAM, start with [the small-memory example](docs/GPU.md#start-with-less-vram). Large weights, draft models, vision and long context all consume memory.
+**Check your card** with `.\dist\splash.exe gpu` on Windows or `./dist/splash gpu` on Linux after building. It runs a CUDA kernel without weights or an API key. With limited VRAM, start with [the small-memory example](docs/GPU.md#start-with-less-vram). Large weights, draft models, vision and long context all consume memory.
 
 The benchmark machine is an RTX 4090 D 48 GB. The [GPU guide](docs/GPU.md) distinguishes compiled targets from hardware tests and explains how to build for one card. This backend requires NVIDIA CUDA.
 
@@ -40,9 +58,9 @@ The benchmark machine is an RTX 4090 D 48 GB. The [GPU guide](docs/GPU.md) disti
 
 ## Live streams
 
-Select **Live** in chat to watch a stream with timestamped text commentary and optional local speech recognition. Choose **Share a tab** for a web player, **Stream URL** for HLS, HTTP-FLV or MPEG-TS, or **OBS** for a local RTMP feed. To connect your own application, use **HTTP push** and subscribe to the results with server-sent events. The [Python bridge](tools/live_bridge.py) can also relay RTMP and RTSP playback streams.
+Select **Live** in chat to watch a stream with timestamped text commentary and optional direct audio. Choose **Share a tab** for a web player, **Stream URL** for HLS, HTTP-FLV or MPEG-TS, or **OBS** for a local RTMP feed. To connect your own application, use **HTTP push** and subscribe to the results with server-sent events. The [Python bridge](tools/live_bridge.py) can also relay RTMP and RTSP playback streams.
 
-In two local RTMP tests with speech recognition on an RTX 4090 D 48 GB, the median time to finish a line was **1,321.0 ms** in the first run and **1,318.0 ms** in the second. Each run covered four two-second segments. Timing began when the engine received each complete segment. Allow additional time for collecting the segment and for network and player buffering.
+On an RTX 4090 D 48 GB running Ubuntu under WSL2, a local MPEG-TS stream with direct audio produced its first text in **389.5 ms** and a complete line in **473.0 ms**. These are medians from four two-second windows, measured after each window arrived. Add recording, transport and player buffering for viewer latency. [See the Windows and Linux measurements](docs/COMMENTARY.md#live-video-with-direct-audio).
 
 [Connect a stream](docs/LIVE.md) · [HTTP API](docs/LIVE.md#http-api) · [Commentary latency and test conditions](docs/COMMENTARY.md)
 
@@ -52,11 +70,11 @@ Drag an MP4, MOV, MKV or WebM file into chat. Ask about a time range or compare 
 
 [How continuous commentary works](docs/VIDEO.md#continuous-commentary) · [Compare both modes](docs/COMMENTARY.md#recorded-playback)
 
-**412.9 tok/s** was the text generation speed shown for this response on an RTX 4090 D 48 GB. In this recording, the model identified a reading playlist and summarized the opening speech. The screenshot shows the original Chinese interface. Measure video sampling, transcription and end-to-end latency separately.
+**412.9 tok/s** was the text generation speed shown for this response on an RTX 4090 D 48 GB. In this recording, the model identified a reading playlist and summarized the opening speech. The screenshot shows the original Chinese interface. The screenshot predates direct audio. The displayed speed measures text generation only.
 
 ![RUST-SPLASH video analysis of a reading playlist, showing 412.9 tok/s below the answer](media/rust-video-understanding.png)
 
-[Set up FFmpeg and local transcription](docs/VIDEO.md#set-up-video-input) · [Send a video via the API](docs/VIDEO.md#send-a-video-with-powershell) · [Measure end-to-end latency](docs/VIDEO.md#timing-and-tests)
+[Set up FFmpeg and direct audio](docs/VIDEO.md#set-up-video-input) · [Send a video via the API](docs/VIDEO.md#send-a-video-with-powershell) · [Measure end-to-end latency](docs/VIDEO.md#timing-and-tests)
 
 ## Measured performance
 
@@ -78,6 +96,8 @@ The [benchmark report](benchmarks/README.md) covers methodology, matching output
 > **License notice** · Seppia and its derivatives are covered by the [Business Source License 1.1](vendor/seppia/LICENSE). Review the Additional Use Grant before production use. Splash components retain the [Apache License 2.0](LICENSE-Splash).
 
 ## Build and run
+
+For Linux, follow the [native build instructions](docs/PLATFORMS.md#build-on-linux). For macOS, follow the [client setup](docs/PLATFORMS.md#connect-from-a-mac). The PowerShell steps below are for a Windows GPU host.
 
 ### 1. Build on Windows
 
@@ -116,7 +136,7 @@ Supply your own GGUF weights. DFlash2 draft weights and the vision projector are
 
 The `key` field is a short model selector. The draft directory must contain `config.json` and `model.safetensors`. Set `draft` or `vision` to `null` to omit that feature. Automatic prefill sizing uses memory estimates for the [six example profiles](config/models.example.json) when paths match. With custom paths, the engine uses backend defaults. To try the benchmark setting for profile 8, add `--prefill-chunk 8192` if there is sufficient free VRAM.
 
-For video input, place FFmpeg and FFprobe in `dist/media-tools/` or on `PATH`. See the [video guide](docs/VIDEO.md) for setup, codecs and optional offline speech recognition. Rebuild the application and native library together when upgrading.
+For video input, place FFmpeg and FFprobe in `dist/media-tools/` or on `PATH`. See the [video guide](docs/VIDEO.md) for setup and codecs. For sound, install the [direct audio adapter](docs/AUDIO.md#install-on-the-gpu-host). Rebuild the application and native library together when upgrading.
 
 ### 3. Create a local API key and start the engine
 
@@ -137,9 +157,9 @@ if (-not (Test-Path -LiteralPath $keyFile)) {
 
 The 512K launch above suits large-memory cards. [Start with less VRAM](docs/GPU.md#start-with-less-vram) for an 8K text-only example and settings for adding the draft and vision back.
 
-The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images or videos, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
+The [local chat page](http://127.0.0.1:8080/) opens when the model is ready. Use it to attach images, audio or videos, change models and adjust reasoning effort and temperature. Press Ctrl+C in the server console to exit.
 
-The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images, video tokens, transcripts and generated output. Available memory depends on your model and other applications.
+The engine keeps one model resident at a time. After 10 idle minutes it releases the weights and reloads them on the next request. The 512K window holds up to 524,288 tokens including the chat template, text, images, video tokens, acoustic features and generated output. Available memory depends on your model and other applications.
 
 ### 4. Test the API
 

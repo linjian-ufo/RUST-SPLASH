@@ -1,7 +1,8 @@
-"""Select native targets and check the code images in the finished CUDA DLL."""
+"""Select native targets and check the code images in the finished CUDA library."""
 from __future__ import annotations
 
 import argparse
+import os
 from collections import Counter
 from pathlib import Path
 import re
@@ -88,7 +89,8 @@ def main() -> None:
             print(select(args.targets, supported))
         else:
             expected = configured(args.build / "CMakeCache.txt")
-            actual = images(args.tool, args.build / "splash_cuda.dll")
+            library = "splash_cuda.dll" if os.name == "nt" else "libsplash_cuda.so"
+            actual = images(args.tool, args.build / library)
             check(expected, actual)
             for kind, found in zip(("Native", "PTX"), actual):
                 print(kind, ", ".join(f"sm_{sm} ({count})" for sm, count in found.items()))

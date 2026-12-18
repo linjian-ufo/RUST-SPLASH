@@ -1,4 +1,4 @@
-# NVIDIA GPU support on Windows
+# NVIDIA GPU support on Windows and Linux
 
 [Return to RUST-SPLASH](../README.md) · [Build prerequisites](../README.md#build-and-run) · [Recorded video](VIDEO.md) · [Live streams](LIVE.md)
 
@@ -19,9 +19,11 @@ nvidia-smi --query-gpu=name,compute_cap,memory.total,memory.free,driver_version 
 | 10.0 | B200 | `sm_100` | `-CudaArch 100` |
 | 12.0 | GeForce RTX 5060 to 5090, RTX PRO 6000 Blackwell | `sm_120` | `-CudaArch 120` |
 
-These are build targets. A working Windows x64 driver, CUDA runtime support and enough memory for the workload are also required. The project has no AMD, Intel, Vulkan or CPU-only inference backend. The default target list starts at compute capability 8.0. GeForce RTX 20 cards use an older architecture.
+These are build targets. A working Windows or Linux x86-64 NVIDIA driver, CUDA runtime support and enough memory for the workload are also required. The project has no AMD, Intel, Vulkan or CPU-only inference backend. The default target list starts at compute capability 8.0. GeForce RTX 20 cards use an older architecture.
 
 ## Choose a build
+
+On Linux use the [Linux setup](PLATFORMS.md#build-on-linux). Run `python3 tools/build_linux.py` for all default targets or add `--cuda-arch 86,89,120` for selected cards. Use `./dist/splash gpu` to verify the active device. The PowerShell commands below apply to Windows.
 
 Run **one** of the following commands at the checkout root. The first produces a portable DLL for the targets above. The others trade hardware coverage for shorter builds and smaller binaries.
 
