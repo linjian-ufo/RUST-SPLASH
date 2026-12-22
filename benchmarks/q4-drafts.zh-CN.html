@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Q4 三组草稿测速 · Rust Splash</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f6;color:#162b35;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:30px 28px 48px}
+header,.toolbar,.line,.label,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:9px;letter-spacing:1px;color:#106e69;font-weight:700}
+.brand i{display:inline-block;width:5px;height:16px;background:#0e9288;border-radius:2px;transform:skew(-16deg);box-shadow:8px 0 #6ebbb0;margin-right:9px}
+a{color:#086b65;text-underline-offset:4px}
+h1{font-size:32px;line-height:1.3;letter-spacing:-.5px;margin:15px 0 6px}h2{font-size:17px;margin:0}
+p{margin:5px 0;color:#52676f}small{font-size:12px;color:#586c73}.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(395px,100%),1fr));gap:14px;margin:20px 0 14px}
+article,section{background:white;border:1px solid #d8e3e4;border-radius:14px;box-shadow:0 2px 5px #21444904}
+article{padding:20px 23px 22px}.bar{margin-top:13px}.label{font-size:14px}.label b{font:600 17px/1.4 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+.rail{height:8px;background:#ecf1f2;overflow:hidden;border-radius:5px;margin-top:4px}.rail div{height:100%;border-radius:inherit;background:#637d91}
+.bar:nth-child(3) .rail div{background:#bb702c}.bar:nth-child(4) .rail div{background:#00877c}
+.toolbar{padding:16px 22px;flex-wrap:wrap}.tabs{display:flex;flex-wrap:wrap;gap:3px;padding:3px;background:#eef3f3;border-radius:9px}
+button{appearance:none;border:none;font:inherit;font-size:13px;background:none;color:#415b65;cursor:pointer;padding:5px 13px;border-radius:7px}
+button[aria-pressed=true]{background:white;color:#096b65;box-shadow:0 1px 3px #14363320;font-weight:600}
+table{width:100%;border-spacing:0;text-align:right}th,td{border-top:1px solid #e7eded;padding:9px 22px;white-space:nowrap}
+thead th{font-size:13px;background:#f8fafa;color:#4b646e;font-weight:500}
+th:first-child{text-align:left}tbody th{font-weight:400}tbody td{font-size:15px}
+td.best{color:#007a70;font-weight:700}td span{display:inline-block;min-width:66px;font-size:12px;color:#637379;font-weight:400;margin-left:6px}
+.subnote{border-top:1px solid #e7eded;padding:11px 22px;color:#586c73;font-size:12px}
+details{margin-top:16px;padding:0 3px}summary{font-weight:600;cursor:pointer;color:#36525c}
+details p{font-size:13px;margin:10px 0}footer{margin-top:18px;font-size:12px;color:#647880;flex-wrap:wrap}
+@media(max-width:760px){main{padding:19px 13px 34px}h1{font-size:25px}.toolbar{padding:14px 12px;gap:9px}article{padding:14px 16px 17px}
+button{font-size:12px;padding:5px 8px}th,td{padding:8px 6px;font-size:12px}tbody td{font-size:13px}thead th{font-size:11px}
+td span{display:block;margin:0;font-size:11px;min-width:0}thead th{white-space:normal}.subnote{padding:10px 12px}
+th:first-child{white-space:normal}.brand{font-size:12px}.line{gap:3px;flex-wrap:wrap}}
+td .trial{color:inherit;min-width:0;margin:0;font-size:inherit;font-variant-numeric:tabular-nums}
+.trial+.trial::before{content:' / ';color:#789099}
+@media(max-width:960px){
+  td .trial{display:block;white-space:nowrap}
+  td .trial::before,td .trial+.trial::before{content:attr(data-round);font-size:10px;color:#647880;margin-right:5px}
+}
+@media(max-width:380px){
+  th,td{padding:7px 4px}
+  thead th{overflow-wrap:anywhere}
+  td .trial::before,td .trial+.trial::before{margin-right:2px;font-size:9px}
+}
+</style>
+<main>
+<header><div class="brand"><i></i> RUST SPLASH</div><a id="csv" download="q4-drafts.csv">下载明细 CSV ↓</a></header>
+<h1>Q4 三组草稿测速</h1>
+<p>8 号 Qwen4-35B-A3B · AD-IQ4_XS　/　<span style="white-space:nowrap">RTX 4090 D 48 GB</span>　/　512K 上下文上限　/　单请求</p>
+<div class="charts" id="charts"></div>
+<section>
+<div class="toolbar"><h2>按任务对比</h2>
+<div class="tabs" aria-label="切换指标">
+<button data-key="rate" aria-pressed="true">解码速度</button>
+<button data-key="end_tok_s" aria-pressed="false">端到端速度</button>
+<button data-key="time" aria-pressed="false">等待时间</button>
+<button data-key="rates" aria-pressed="false">各轮解码</button>
+</div></div>
+<table><thead><tr><th id="unit">任务</th><th>DFlash2</th><th>DFLASH3-NB</th><th>Tree-DFlash2</th></tr></thead><tbody></tbody></table>
+<div class="subnote" id="note"></div>
+</section>
+<details open><summary>读数说明</summary>
+<p id="scope"></p>
+<p id="toolnote"></p>
+<p id="matched"></p>
+<p>DFlash2 与 DFLASH3-NB 使用原 Splash 验证策略。Tree-DFlash2 沿用 DFlash2 权重，按收益选择 5 行或 8 行验证。三组使用同一个 Rust 服务、CUDA 库、视觉投影与 FP8 KV。每次重新加载并预热，轮换测试顺序，温度为 0。模型加载和预热不计时。</p>
+<p>文本解码速度按所有请求的输出 token 数各减一后求和，除以首个到最后一个非空流式片段的总时长。工具调用按服务端解码时长统计。端到端速度按总输出量除以客户端总等待时间。表中百分比均相对原 DFlash2。小幅差距应结合各轮波动判断。</p>
+</details>
+<footer><span>Windows · CUDA 13.5 · 2026-12-22 本机实测</span><span>测速只适用于这套模型、参数与题目。</span></footer>
+</main>
+<script type="text/csv" id="csv-data">task,configuration,requests,output_tokens,round_1_tok_s,round_2_tok_s,round_3_tok_s,pooled_decode_tok_s,end_to_end_tok_s,decode_seconds,client_seconds,median_first_chunk_ms,mean_tool_ms,median_tool_ms,exact_tool_calls,reused_prompt_tokens,verification_rounds,branching_rounds,accepted_draft_tokens,graph_replays,rows_4,rows_5,rows_6,rows_8
+All text,DFlash2,342,79598,401.85,407.51,404.51,404.62,356.22,195.878042100,223.449910800,63.82,,,,285537,25565,20564,53932,25556,5303,0,7587,12675
+All text,DFLASH3-NB,342,79214,401.87,407.52,405.79,405.05,356.06,194.722279900,222.474496000,63.51,,,,285537,25511,20897,53622,25502,5558,0,7228,12725
+All text,Tree-DFlash2,342,79473,405.89,407.54,406.05,406.49,357.95,194.669539800,222.019767699,63.21,,,,285537,24699,21489,54690,24696,0,0,0,24699
+Standard 80,DFlash2,240,53810,483.94,490.44,485.87,486.74,426.02,110.058989500,126.309300800,61.74,,,,0,14168,9706,39583,14168,2852,0,3661,7655
+Standard 80,DFLASH3-NB,240,53367,483.71,490.31,490.73,488.23,426.01,108.815154400,125.271715900,60.95,,,,0,14042,9917,39278,14042,2786,0,3467,7789
+Standard 80,Tree-DFlash2,240,54180,492.67,495.24,492.90,493.60,432.05,109.278424300,125.402630999,60.69,,,,0,13689,10650,40434,13689,0,0,0,13689
+Seppia 64,DFlash2,192,43192,390.81,396.04,394.55,393.80,341.97,109.192205500,126.303879000,64.88,,,,285537,14273,11472,28872,14264,2810,0,4184,7279
+Seppia 64,DFLASH3-NB,192,43200,393.25,396.43,392.92,394.20,342.15,109.102982300,126.258621700,64.92,,,,285537,14343,11625,28818,14334,3167,0,4005,7171
+Seppia 64,Tree-DFlash2,192,42822,391.64,393.11,392.15,392.30,340.79,108.666576300,125.653265000,64.98,,,,285537,13845,11790,28944,13842,0,0,0,13845
+Short prompts,DFlash2,180,42718,441.81,448.70,443.82,444.76,395.85,95.642176700,107.915411700,57.96,,,,0,12407,9433,30254,12407,2590,0,3556,6261
+Short prompts,DFLASH3-NB,180,42226,440.82,448.69,449.18,446.20,395.80,94.231020100,106.686130700,57.52,,,,0,12247,9611,29937,12247,2473,0,3360,6414
+Short prompts,Tree-DFlash2,180,42975,450.82,452.80,450.59,451.40,401.83,94.804898600,106.948358600,54.21,,,,0,11940,10170,30984,11940,0,0,0,11940
+Math,DFlash2,30,6312,695.67,699.84,708.81,701.40,586.11,8.956340100,10.769379900,58.33,,,,0,1115,341,5194,1115,97,0,153,865
+Math,DFLASH3-NB,30,6212,730.29,711.62,712.06,717.86,593.30,8.611722500,10.470256400,58.38,,,,0,1079,339,5133,1079,82,0,137,860
+Math,Tree-DFlash2,30,6324,713.85,716.53,714.83,715.07,597.63,8.801935100,10.581855900,57.08,,,,0,1086,471,5238,1086,0,0,0,1086
+Code,DFlash2,60,11092,765.08,766.13,764.45,765.22,603.03,14.416812800,18.393889100,64.25,,,,0,1761,273,9329,1761,262,0,105,1394
+Code,DFLASH3-NB,60,11141,766.55,756.20,756.74,759.80,599.44,14.584134300,18.585585200,63.99,,,,0,1795,306,9341,1795,313,0,107,1375
+Code,Tree-DFlash2,60,11205,765.59,773.64,770.90,770.03,607.18,14.473525700,18.454272400,64.22,,,,0,1749,480,9450,1749,0,0,0,1749
+Agent replay,DFlash2,72,10428,400.52,398.73,393.31,397.54,289.51,26.050500900,36.019109300,125.77,,,,285537,3243,3005,7162,3234,275,0,921,2047
+Agent replay,DFLASH3-NB,72,10487,396.95,406.79,394.00,399.17,291.06,26.091332000,36.030854800,127.28,,,,285537,3246,3052,7221,3237,225,0,727,2294
+Agent replay,Tree-DFlash2,72,9933,404.79,405.09,405.13,405.00,289.94,24.347926400,34.258933400,128.67,,,,285537,2976,2838,6942,2973,0,0,0,2976
+Chinese writing,DFlash2,30,15360,252.91,258.50,258.14,256.49,251.30,59.768551700,61.121500700,44.41,,,,0,8154,7853,7187,8154,2176,0,3005,2973
+Chinese writing,DFLASH3-NB,30,15360,254.81,257.35,256.71,256.29,251.10,59.815793500,61.171925300,44.63,,,,0,8223,7928,7123,8223,2547,0,3034,2642
+Chinese writing,Tree-DFlash2,30,15360,250.84,251.69,250.87,251.13,246.32,61.043189100,62.358203300,44.02,,,,0,8034,8001,7314,8034,0,0,0,8034
+Simulated tools,DFlash2,495,25372,414.01,419.84,418.93,417.58,236.35,59.574783200,107.347469400,,216.86,219.36,486,0,7365,5044,17960,7365,1316,0,2192,3857
+Simulated tools,DFLASH3-NB,495,25373,780.76,775.65,773.66,776.68,317.94,32.031269300,79.805392499,,161.22,156.47,486,0,3785,402,21359,3785,400,0,262,3123
+Simulated tools,Tree-DFlash2,495,25464,407.24,408.84,408.32,408.13,233.57,61.179045200,109.019561800,,220.24,221.47,489,0,7257,4773,18177,7257,0,0,0,7257
+</script>
+<script>
+const csv = document.getElementById('csv-data').textContent;
+document.getElementById('csv').href = URL.createObjectURL(new Blob(['\uFEFF', csv], {type:'text/csv;charset=utf-8'}));
+const data={"DFlash2": {"standard80": {"requests": 240, "tokens": 53810, "sse_tok_s": 486.74, "span": 110.0589894996956, "server_tok_s": 485.24, "ttft_ms": 61.74, "end_tok_s": 426.02, "tree_histogram": [0, 0, 0, 0, 2852, 0, 3661, 0, 7655], "branches": 9706, "replays": 14168, "accepted": 39583, "reused": 0, "rates": [483.94, 490.44, 485.87], "rate": 486.74}, "short60": {"requests": 180, "tokens": 42718, "sse_tok_s": 444.76, "span": 95.64217669976642, "server_tok_s": 443.75, "ttft_ms": 57.96, "end_tok_s": 395.85, "tree_histogram": [0, 0, 0, 0, 2590, 0, 3556, 0, 6261], "branches": 9433, "replays": 12407, "accepted": 30254, "reused": 0, "rates": [441.81, 448.7, 443.82], "rate": 444.76}, "math": {"requests": 30, "tokens": 6312, "sse_tok_s": 701.4, "span": 8.95634010003414, "server_tok_s": 689.99, "ttft_ms": 58.33, "end_tok_s": 586.11, "tree_histogram": [0, 0, 0, 0, 97, 0, 153, 0, 865], "branches": 341, "replays": 1115, "accepted": 5194, "reused": 0, "rates": [695.67, 699.84, 708.81], "rate": 701.4}, "code": {"requests": 60, "tokens": 11092, "sse_tok_s": 765.22, "span": 14.416812799929176, "server_tok_s": 758.86, "ttft_ms": 64.25, "end_tok_s": 603.03, "tree_histogram": [0, 0, 0, 0, 262, 0, 105, 0, 1394], "branches": 273, "replays": 1761, "accepted": 9329, "reused": 0, "rates": [765.08, 766.13, 764.45], "rate": 765.22}, "agent": {"requests": 72, "tokens": 10428, "sse_tok_s": 397.54, "span": 26.050500900135376, "server_tok_s": 394.42, "ttft_ms": 125.77, "end_tok_s": 289.51, "tree_histogram": [0, 0, 0, 0, 275, 0, 921, 0, 2047], "branches": 3005, "replays": 3234, "accepted": 7162, "reused": 285537, "rates": [400.52, 398.73, 393.31], "rate": 397.54}, "writing": {"requests": 30, "tokens": 15360, "sse_tok_s": 256.49, "span": 59.768551699991804, "server_tok_s": 256.45, "ttft_ms": 44.41, "end_tok_s": 251.3, "tree_histogram": [0, 0, 0, 0, 2176, 0, 3005, 0, 2973], "branches": 7853, "replays": 8154, "accepted": 7187, "reused": 0, "rates": [252.91, 258.5, 258.14], "rate": 256.49}, "seppia64": {"requests": 192, "tokens": 43192, "sse_tok_s": 393.8, "span": 109.1922055000905, "server_tok_s": 392.06, "ttft_ms": 64.88, "end_tok_s": 341.97, "tree_histogram": [0, 0, 0, 0, 2810, 0, 4184, 0, 7279], "branches": 11472, "replays": 14264, "accepted": 28872, "reused": 285537, "rates": [390.81, 396.04, 394.55], "rate": 393.8}, "all114": {"requests": 342, "tokens": 79598, "sse_tok_s": 404.62, "span": 195.87804209982278, "server_tok_s": 403.48, "ttft_ms": 63.82, "end_tok_s": 356.22, "tree_histogram": [0, 0, 0, 0, 5303, 0, 7587, 0, 12675], "branches": 20564, "replays": 25556, "accepted": 53932, "reused": 285537, "rates": [401.85, 407.51, 404.51], "rate": 404.62}, "tools": {"requests": 495, "tokens": 25372, "server_tok_s": 417.58, "end_tok_s": 236.35, "mean_ms": 216.86, "median_ms": 219.36, "exact_calls": 486, "tool_answers": 495, "rounds": 7365, "branches": 5044, "replays": 7365, "reused": 0, "accepted": 17960, "tree_histogram": [0, 0, 0, 0, 1316, 0, 2192, 0, 3857], "rates": [414.01, 419.84, 418.93], "rate": 417.58, "matched": {"requests": 486, "tokens": 24760, "server_tok_s": 417.95, "end_tok_s": 235.8, "mean_ms": 216.06, "median_ms": 219.06, "exact_calls": 486, "tool_answers": 486, "rounds": 7176, "branches": 4895, "replays": 7176, "reused": 0, "accepted": 17540, "tree_histogram": [0, 0, 0, 0, 1266, 0, 2123, 0, 3787]}}}, "DFLASH3-NB": {"standard80": {"requests": 240, "tokens": 53367, "sse_tok_s": 488.23, "span": 108.81515439983923, "server_tok_s": 486.5, "ttft_ms": 60.95, "end_tok_s": 426.01, "tree_histogram": [0, 0, 0, 0, 2786, 0, 3467, 0, 7789], "branches": 9917, "replays": 14042, "accepted": 39278, "reused": 0, "rates": [483.71, 490.31, 490.73], "rate": 488.23}, "short60": {"requests": 180, "tokens": 42226, "sse_tok_s": 446.2, "span": 94.23102009989088, "server_tok_s": 444.91, "ttft_ms": 57.52, "end_tok_s": 395.8, "tree_histogram": [0, 0, 0, 0, 2473, 0, 3360, 0, 6414], "branches": 9611, "replays": 12247, "accepted": 29937, "reused": 0, "rates": [440.82, 448.69, 449.18], "rate": 446.2}, "math": {"requests": 30, "tokens": 6212, "sse_tok_s": 717.86, "span": 8.611722500063479, "server_tok_s": 701.94, "ttft_ms": 58.38, "end_tok_s": 593.3, "tree_histogram": [0, 0, 0, 0, 82, 0, 137, 0, 860], "branches": 339, "replays": 1079, "accepted": 5133, "reused": 0, "rates": [730.29, 711.62, 712.06], "rate": 717.86}, "code": {"requests": 60, "tokens": 11141, "sse_tok_s": 759.8, "span": 14.584134299948346, "server_tok_s": 754.0, "ttft_ms": 63.99, "end_tok_s": 599.44, "tree_histogram": [0, 0, 0, 0, 313, 0, 107, 0, 1375], "branches": 306, "replays": 1795, "accepted": 9341, "reused": 0, "rates": [766.55, 756.2, 756.74], "rate": 759.8}, "agent": {"requests": 72, "tokens": 10487, "sse_tok_s": 399.17, "span": 26.091331999690738, "server_tok_s": 395.41, "ttft_ms": 127.28, "end_tok_s": 291.06, "tree_histogram": [0, 0, 0, 0, 225, 0, 727, 0, 2294], "branches": 3052, "replays": 3237, "accepted": 7221, "reused": 285537, "rates": [396.95, 406.79, 394.0], "rate": 399.17}, "writing": {"requests": 30, "tokens": 15360, "sse_tok_s": 256.29, "span": 59.81579350010725, "server_tok_s": 256.24, "ttft_ms": 44.63, "end_tok_s": 251.1, "tree_histogram": [0, 0, 0, 0, 2547, 0, 3034, 0, 2642], "branches": 7928, "replays": 8223, "accepted": 7123, "reused": 0, "rates": [254.81, 257.35, 256.71], "rate": 256.29}, "seppia64": {"requests": 192, "tokens": 43200, "sse_tok_s": 394.2, "span": 109.10298229980981, "server_tok_s": 392.16, "ttft_ms": 64.92, "end_tok_s": 342.15, "tree_histogram": [0, 0, 0, 0, 3167, 0, 4005, 0, 7171], "branches": 11625, "replays": 14334, "accepted": 28818, "reused": 285537, "rates": [393.25, 396.43, 392.92], "rate": 394.2}, "all114": {"requests": 342, "tokens": 79214, "sse_tok_s": 405.05, "span": 194.72227989963721, "server_tok_s": 403.71, "ttft_ms": 63.51, "end_tok_s": 356.06, "tree_histogram": [0, 0, 0, 0, 5558, 0, 7228, 0, 12725], "branches": 20897, "replays": 25502, "accepted": 53622, "reused": 285537, "rates": [401.87, 407.52, 405.79], "rate": 405.05}, "tools": {"requests": 495, "tokens": 25373, "server_tok_s": 776.68, "end_tok_s": 317.94, "mean_ms": 161.22, "median_ms": 156.47, "exact_calls": 486, "tool_answers": 495, "rounds": 3785, "branches": 402, "replays": 3785, "reused": 0, "accepted": 21359, "tree_histogram": [0, 0, 0, 0, 400, 0, 262, 0, 3123], "rates": [780.76, 775.65, 773.66], "rate": 776.68, "matched": {"requests": 486, "tokens": 24761, "server_tok_s": 777.19, "end_tok_s": 316.9, "mean_ms": 160.77, "median_ms": 154.96, "exact_calls": 486, "tool_answers": 486, "rounds": 3689, "branches": 384, "replays": 3689, "reused": 0, "accepted": 20849, "tree_histogram": [0, 0, 0, 0, 383, 0, 259, 0, 3047]}}}, "Tree-DFlash2": {"standard80": {"requests": 240, "tokens": 54180, "sse_tok_s": 493.6, "span": 109.27842429990415, "server_tok_s": 491.73, "ttft_ms": 60.69, "end_tok_s": 432.05, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 13689], "branches": 10650, "replays": 13689, "accepted": 40434, "reused": 0, "rates": [492.67, 495.24, 492.9], "rate": 493.6}, "short60": {"requests": 180, "tokens": 42975, "sse_tok_s": 451.4, "span": 94.8048985999194, "server_tok_s": 450.16, "ttft_ms": 54.21, "end_tok_s": 401.83, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 11940], "branches": 10170, "replays": 11940, "accepted": 30984, "reused": 0, "rates": [450.82, 452.8, 450.59], "rate": 451.4}, "math": {"requests": 30, "tokens": 6324, "sse_tok_s": 715.07, "span": 8.801935099996626, "server_tok_s": 702.22, "ttft_ms": 57.08, "end_tok_s": 597.63, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 1086], "branches": 471, "replays": 1086, "accepted": 5238, "reused": 0, "rates": [713.85, 716.53, 714.83], "rate": 715.07}, "code": {"requests": 60, "tokens": 11205, "sse_tok_s": 770.03, "span": 14.473525699984748, "server_tok_s": 761.85, "ttft_ms": 64.22, "end_tok_s": 607.18, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 1749], "branches": 480, "replays": 1749, "accepted": 9450, "reused": 0, "rates": [765.59, 773.64, 770.9], "rate": 770.03}, "agent": {"requests": 72, "tokens": 9933, "sse_tok_s": 405.0, "span": 24.347926399903372, "server_tok_s": 402.41, "ttft_ms": 128.67, "end_tok_s": 289.94, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 2976], "branches": 2838, "replays": 2973, "accepted": 6942, "reused": 285537, "rates": [404.79, 405.09, 405.13], "rate": 405.0}, "writing": {"requests": 30, "tokens": 15360, "sse_tok_s": 251.13, "span": 61.04318909998983, "server_tok_s": 251.09, "ttft_ms": 44.02, "end_tok_s": 246.32, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 8034], "branches": 8001, "replays": 8034, "accepted": 7314, "reused": 0, "rates": [250.84, 251.69, 250.87], "rate": 251.13}, "seppia64": {"requests": 192, "tokens": 42822, "sse_tok_s": 392.3, "span": 108.66657629987458, "server_tok_s": 390.56, "ttft_ms": 64.98, "end_tok_s": 340.79, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 13845], "branches": 11790, "replays": 13842, "accepted": 28944, "reused": 285537, "rates": [391.64, 393.11, 392.15], "rate": 392.3}, "all114": {"requests": 342, "tokens": 79473, "sse_tok_s": 406.49, "span": 194.66953979979735, "server_tok_s": 405.27, "ttft_ms": 63.21, "end_tok_s": 357.95, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 24699], "branches": 21489, "replays": 24696, "accepted": 54690, "reused": 285537, "rates": [405.89, 407.54, 406.05], "rate": 406.49}, "tools": {"requests": 495, "tokens": 25464, "server_tok_s": 408.13, "end_tok_s": 233.57, "mean_ms": 220.24, "median_ms": 221.47, "exact_calls": 489, "tool_answers": 495, "rounds": 7257, "branches": 4773, "replays": 7257, "reused": 0, "accepted": 18177, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 7257], "rates": [407.24, 408.84, 408.32], "rate": 408.13, "matched": {"requests": 486, "tokens": 24852, "server_tok_s": 408.63, "end_tok_s": 233.1, "mean_ms": 219.37, "median_ms": 221.38, "exact_calls": 486, "tool_answers": 486, "rounds": 7074, "branches": 4641, "replays": 7074, "reused": 0, "accepted": 17751, "tree_histogram": [0, 0, 0, 0, 0, 0, 0, 0, 7074]}}}}, groups={"all114": "文本综合", "standard80": "标准 80 题", "seppia64": "Seppia 64 题", "short60": "短题", "math": "数学推理", "code": "编程", "agent": "Agent 回放", "writing": "中文写作", "tools": "模拟工具调用"};
+const names=Object.keys(data), base=data[names[0]], repeat=base.all114.rates.length;
+const query=s=>document.querySelector(s);
+function el(type,parent,text,style) {
+  const element=document.createElement(type);
+  if(text!==undefined)element.textContent=text;
+  if(style)element.className=style;
+  parent.appendChild(element);
+  return element;
+}
+for(const group of ['all114','tools']) {
+  if(!base[group])continue;
+  const card=el('article',query('#charts'));
+  const head=el('div',card,undefined,'line');
+  el('h2',head,groups[group]);
+  el('small',head,(base[group].requests/repeat)+' 题 × '+repeat+' 轮 · tok/s');
+  const max=Math.max(...names.map(n=>data[n][group].rate));
+  for(const name of names){
+    const r=data[name][group], bar=el('div',card,undefined,'bar');
+    const label=el('div',bar,undefined,'label');
+    el('span',label,name);el('b',label,r.rate.toFixed(2));
+    el('div',el('div',bar,undefined,'rail')).style.width=r.rate/max*100+'%';
+  }
+}
+function draw(key){
+  const time=key==='time', spread=key==='rates';
+  query('#unit').textContent=time?'任务 · ms':'任务 · tok/s';
+  const body=query('tbody');body.replaceChildren();
+  for(const [g,label] of Object.entries(groups)){
+    if(!base[g])continue;
+    const field=time?(g==='tools'?'mean_ms':'ttft_ms'):key;
+    const values=names.map(n=>data[n][g][field]);
+    const best=spread?null:(time?Math.min(...values):Math.max(...values));
+    const row=el('tr',body);el('th',row,label);
+    values.forEach((x,i)=>{
+      const cell=el('td',row,undefined,x===best?'best':'');
+      if(spread){
+        x.forEach((v,j)=>{
+          const part=el('span',cell,v.toFixed(2),'trial');
+          part.dataset.round='R'+(j+1);
+          part.setAttribute('aria-label','第 '+(j+1)+' 轮 '+v.toFixed(2));
+        });
+      }else{
+        cell.textContent=x.toFixed(2);
+        if(i){
+          const d=100*(x/values[0]-1);
+          el('span',cell,Math.abs(d)<.05?'≈ 0%':(d>0?'+':'')+d.toFixed(1)+'%');
+        }
+      }
+    });
+  }
+  query('#note').textContent=time?'文本为首 token 等待中位数，工具调用为一次完整请求的平均耗时。越低越快。'
+    :spread?'R1、R2、R3 依次为三轮解码速度，单位为 tok/s。':'数值越高越快。绿色粗体为该行最高值。';
+  for(const button of document.querySelectorAll('button'))button.setAttribute('aria-pressed',button.dataset.key===key);
+}
+for(const button of document.querySelectorAll('button'))button.onclick=()=>draw(button.dataset.key);
+query('#scope').textContent='每轮文本共 114 题，包含 60 道短题（其中 10 道数学推理）、20 道编程、24 次 Agent 历史回放和 10 道中文写作。标准 80 题由短题和编程组成，前缀缓存复用为零。Seppia 64 题由数学、编程、Agent 和写作组成。Agent 使用固定历史，写作关闭思考。标准 80 题和 Seppia 64 题有重合。';
+if(base.tools){
+  const calls=names.map(n=>n+' '+data[n].tools.exact_calls+'/'+data[n].tools.requests);
+  query('#toolnote').textContent='模拟工具调用只生成请求，无外部执行。工具名与参数完全一致的次数为 '+calls.join('，')+'。此项不计入文本综合。';
+  if(base.tools.matched){
+    const speed=names.map(n=>n+' '+data[n].tools.matched.server_tok_s.toFixed(2));
+    query('#matched').textContent='只统计三组都返回预期工具名与参数的 '+base.tools.matched.requests+' 次请求，解码速度为 '+speed.join('，')+' tok/s。';
+  }
+}
+draw('rate');
+</script>
+</html>

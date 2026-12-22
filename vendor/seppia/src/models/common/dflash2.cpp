@@ -1279,6 +1279,11 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool 
                   static_cast<double>(heap_.used_bytes()) / (1024.0 * 1024.0),
                   exl3_note.c_str());
     log::info(msg);
+    auto& policy = seppia::models::qwen4::splash_policy;
+    policy.draft_format = weights::name_of(weight_format_);
+    policy.draft_tokens = max_tokens_;
+    policy.block_size = cfg_.block_size;
+    policy.selector_top_k = cfg_.selector_top_k;
 }
 
 DFlash2::~DFlash2() noexcept { cuda::drain_teardown(last_stream_); }
@@ -1292,8 +1297,8 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
     p.max_tokens = max_tokens_;
     p.host_count = -1;
     if (tree_mode_ && supports_tree_mode() && params_dev_ != nullptr) {
-        p.tree_spec_dev = &params_dev_->tree_spec;
-        p.host_count = max_tokens_;
+        p.tree_spec_dev = &params_dev_->trace.tree;
+        p.host_count = seppia::kernels::k_max_tree_nodes - 1;
     } else if (stochastic && params_dev_ != nullptr) {
         p.sparse_ids_dev = params_dev_->sparse_ids;
         p.sparse_probs_dev = params_dev_->sparse_probs;
@@ -1756,7 +1761,10 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int 
         ++seppia::models::qwen4::splash_policy.compact_passes;
     }
     SuffixHint hint = suffix_hint_;
-    if (use_tree) hint.fit = splash_budget.fit;
+    if (use_tree) {
+        hint.fit = splash_budget.fit;
+        hint.seppia_tree = splash_budget.observe_tree != nullptr;
+    }
     suffix_hint_ = {};
     kernels::set_params(params_dev_, anchor_token, anchor_dev, cfg_.mask_token_id, cfg_.block_size,
                         static_cast<int64_t>(token_pos), eff_temp, stream, sampling_top_k_,
@@ -1866,7 +1874,10 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
         }
         const float eff_temp = (temperature > 0.0f) ? (temperature * k_draft_temp_scale) : 0.0f;
         SuffixHint hint = suffix_hint_;
-        if (use_tree) hint.fit = splash_budget.fit;
+        if (use_tree) {
+            hint.fit = splash_budget.fit;
+            hint.seppia_tree = splash_budget.observe_tree != nullptr;
+        }
         suffix_hint_ = {};
         const std::size_t tap_stride =
             static_cast<std::size_t>(cfg_.num_taps()) * static_cast<std::size_t>(cfg_.hidden_size);

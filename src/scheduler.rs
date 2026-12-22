@@ -185,7 +185,7 @@ impl Fleet {
     }
     fn open(&self, i: usize) -> Result<(Engine, Value)> {
         let m = &self.models[i];
-        m.verify()?;
+        m.verify(self.settings.drafter)?;
         let free_mib = crate::gpu::memory().map(|m| m.free >> 20);
         if let (Some(free), Some(required)) = (free_mib, m.min_free_mib(&self.settings)) {
             ensure!(
@@ -208,16 +208,17 @@ impl Fleet {
         );
         stats["load_seconds"] = json!(start.elapsed().as_secs_f64());
         eprintln!(
-            "Ready · {} · {:.1}s · CUDA {} · PLE mapped={}",
+            "Ready · {} · {:.1}s · CUDA {} · PLE mapped={} · {}",
             m.id,
             start.elapsed().as_secs_f64(),
             stats["splash"]["cuda"],
-            stats["splash"]["ple_mapped"]
+            stats["splash"]["ple_mapped"],
+            stats["drafter"]["label"].as_str().unwrap_or("no draft")
         );
         Ok((engine, stats))
     }
     fn switch(&self, i: usize, slot: &mut Option<Engine>) -> Result<()> {
-        if let Err(e) = self.models[i].verify() {
+        if let Err(e) = self.models[i].verify(self.settings.drafter) {
             let mut s = self.state.lock().unwrap();
             if slot.is_some() {
                 s.phase = "ready";

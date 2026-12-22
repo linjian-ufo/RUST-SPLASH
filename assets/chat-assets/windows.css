@@ -37,9 +37,9 @@ aside > * { flex:none }
 #diagnostics .pair { margin-top:8px }
 #row-dist { display:flex; width:100%; height:5px; margin:6px 0 11px; gap:0; overflow:hidden; border-radius:3px }
 #row-dist i { display:block; height:100%; background:#a1cdd7 }
-#row-dist i:nth-child(2) {background:#68bec0}
-#row-dist i:nth-child(3) {background:#209a92}
-#row-dist i:nth-child(4) {background:#116c70}
+#row-dist i[data-rows="3"], #row-dist i[data-rows="4"] {background:#68bec0}
+#row-dist i[data-rows="5"], #row-dist i[data-rows="6"] {background:#209a92}
+#row-dist i[data-rows="7"], #row-dist i[data-rows="8"] {background:#116c70}
 @media(max-height:675px){#diagnostics[open]{max-height:29dvh}}
 #unload { width:100%; margin-top:4px; padding:7px; border-radius:9px; border:1px solid var(--border);font-size:13px }
 #unload:hover:enabled { color:var(--text);background:var(--hover) }

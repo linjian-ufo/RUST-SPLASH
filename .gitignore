@@ -70,6 +70,9 @@ models.json
 /benchmarks/*
 !/benchmarks/results.csv
 !/benchmarks/README.md
+!/benchmarks/q4-drafts.md
+!/benchmarks/q4-drafts.csv
+!/benchmarks/q4-drafts.zh-CN.html
 
 # Keep local video tools, clips and audio private
 /media-tools/

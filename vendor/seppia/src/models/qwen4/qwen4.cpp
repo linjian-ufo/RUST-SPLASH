@@ -1,6 +1,7 @@
 #include "models/qwen4/qwen4.h"
 #include "models/qwen4/mtp.h"
 #include "models/qwen4/internal.h"
+#include "models/qwen4/splash_policy.h"
 
 #include "core/cuda_check.h"
 #include "core/check.h"
@@ -775,7 +776,7 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         constexpr std::size_t k_ple_prev_ring_bytes =
             64u * static_cast<std::size_t>(k_max_ple_ngram) * sizeof(int32_t);
         static_assert(512 + 2 * k_wide_slot_bytes <= k_ple_prev_ring_off);
-        static_assert(k_ple_prev_ring_off + k_ple_prev_ring_bytes <= 4096);
+        static_assert(k_ple_prev_ring_off + k_ple_prev_ring_bytes <= 3072); // TreeTrace follows
         state_->host_draft_tokens_pinned = reinterpret_cast<int32_t*>(p + 320);
         state_->host_emitted_pinned = reinterpret_cast<int32_t*>(p + 384);
         state_->host_commit_count_pinned = reinterpret_cast<int32_t*>(p + 448);
@@ -1132,6 +1133,20 @@ void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {
     wide_graphs_.clear();
     state_->pruned_unembed.reset();
     allocate_state(fitted_ctx_tokens);
+    auto& policy = splash_policy;
+    // This loader tracks wholly host-resident layers and cached layers
+    // separately. Seppia v0.8.2 counts both as host-backed expert weights.
+    policy.offloaded = weights_->moe_host_layers > 0 || !weights_->moe_pinned.empty();
+    policy.unavailable =
+        !drafter_ ? "no_draft" :
+        !policy.tree ? "linear" :
+        !drafter_->supports_tree_mode() || policy.selector_top_k == 1 ? "draft_shape" :
+        !state_->spec_deferred_ready ? "no_stash" :
+        weights_->embed_on_host ? "host_embeddings" :
+        state_->has_ple && weights_->ple_uva_dev_ptr == nullptr ? "host_ple" :
+        state_->kv_fmt != kv::Format::fp8 && state_->kv_fmt != kv::Format::bf16 &&
+            !kv::is_sealed(state_->kv_fmt) ? "kv_format" : nullptr;
+    policy.tree_ready = policy.unavailable == nullptr;
     allocate_scratch();
     init_pruned_unembed();
     resize_mtp_drafter_ctx(drafter_, fitted_ctx_tokens);

@@ -151,6 +151,7 @@ static_assert(!std::is_polymorphic_v<LayerWeights>);
 
 struct SuffixHint {
     SplashFit fit{};
+    int32_t seppia_tree = 0;
     int32_t match_len;
     int32_t count;
     int32_t tokens[seppia::kernels::k_max_tree_nodes - 1];
@@ -158,6 +159,13 @@ struct SuffixHint {
 
 static_assert(std::is_trivially_copyable_v<SuffixHint>);
 static_assert(!std::is_polymorphic_v<SuffixHint>);
+
+struct TreeTrace {
+    seppia::kernels::TreeSpec tree;
+    SplashScores scores;
+    TreeEstimate estimate;
+};
+static_assert(std::is_trivially_copyable_v<TreeTrace> && offsetof(TreeTrace, tree) == 0);
 
 struct DeviceParams {
     int32_t block_ids[k_max_block_size];
@@ -172,8 +180,7 @@ struct DeviceParams {
     int32_t sparse_ids[k_max_block_size * k_max_top_k];
     float sparse_probs[k_max_block_size * k_max_top_k];
     int32_t draft_count;
-    seppia::kernels::TreeSpec tree_spec;
-    SplashScores scores;
+    TreeTrace trace;
     SuffixHint suffix_hint;
     float tree_temp;
     float tree_depth_decay;
@@ -344,8 +351,9 @@ class DFlash2 final : public draft::Drafter {
     draft::Proposal override_proposal(std::span<const int32_t> tokens, Stream stream);
     void set_sampling(int32_t top_k, float top_p) noexcept override;
     bool supports_tree_mode() const noexcept override {
-        return cfg_.block_size == seppia::kernels::k_max_tree_nodes && max_tokens_ == 7 &&
-               cfg_.selector_top_k <= 16;
+        return cfg_.block_size >= seppia::kernels::k_max_tree_nodes &&
+               max_tokens_ >= seppia::kernels::k_max_tree_nodes - 1 &&
+               cfg_.selector_top_k <= k_max_top_k;
     }
     void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
                        int max_width) noexcept override;

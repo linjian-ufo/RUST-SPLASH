@@ -3058,17 +3058,21 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                      const void* __restrict__ succ_scales, DeviceParams* __restrict__ params,
                      int top_k, int rank, float post_softcap) {
     constexpr int k_nodes = seppia::kernels::k_max_tree_nodes;
+    constexpr int k_small_nodes = 5;
     constexpr int k_slots = k_nodes - 1;
+    static_assert(k_max_top_k == 32 && k_nodes == 8);
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
     const int lane = tid & 31;
 
     __shared__ __align__(16) float sm_ph[k_max_selector_rank];
-    __shared__ float sm_scores[16];
-    __shared__ float sm_cand_prob[k_nodes][16];
-    __shared__ float sm_q[k_nodes][16];
+    __shared__ float sm_scores[k_max_top_k];
+    __shared__ float sm_cand_prob[k_nodes][k_max_top_k];
+    __shared__ float sm_cand_true_prob[k_nodes][k_max_top_k];
+    __shared__ float sm_true_prob[k_nodes];
+    __shared__ float sm_q[k_nodes][k_max_top_k];
     __shared__ float sm_raw_q[k_nodes], sm_cap[k_nodes], sm_left[k_nodes];
-    __shared__ uint8_t sm_cand_used[k_nodes][16];
+    __shared__ uint8_t sm_cand_used[k_nodes][k_max_top_k];
     __shared__ int32_t sm_raw_tok[k_nodes];
     __shared__ float sm_raw_prob[k_nodes];
     __shared__ int8_t sm_raw_par[k_nodes];
@@ -3077,8 +3081,8 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
     __shared__ int8_t sm_raw_on_suf[k_nodes];
     __shared__ int8_t sm_suf_slot[k_nodes];
     __shared__ int8_t sm_suf_inj[k_nodes];
-    __shared__ float sm_wbest_p[4];
-    __shared__ int sm_wbest_i[4];
+    __shared__ float sm_wbest_p[k_nodes];
+    __shared__ int sm_wbest_i[k_nodes];
     __shared__ int sm_expand_u;
     __shared__ int8_t sm_ch[k_nodes][k_nodes];
     __shared__ int8_t sm_ch_cnt[k_nodes];
@@ -3090,9 +3094,14 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
     __shared__ int8_t sm_last_child_dfs[k_nodes];
 
     const float tree_temp = params->tree_temp;
-    const bool calibrated = params->suffix_hint.fit.enabled != 0 && params->tree_max_width > 1;
+    const bool controlled = params->suffix_hint.fit.enabled != 0 && params->tree_max_width > 1;
+    const bool adaptive = controlled && params->suffix_hint.seppia_tree != 0;
+    const bool calibrated = controlled && !adaptive;
     const bool current = calibrated && params->suffix_hint.fit.min_current > 0;
-    int budget = calibrated && !current ? max(2, min(k_nodes, params->suffix_hint.fit.rows)) : k_nodes;
+    int budget = controlled && !current ? max(2, min(k_nodes, params->suffix_hint.fit.rows)) : k_nodes;
+    // Seppia ranks eight nodes even on a five-row round. The previous round
+    // already selected the size, so only its ancestor-closed prefix needs DFS.
+    const int candidates = adaptive ? k_nodes : budget;
     const float depth_decay = params->tree_depth_decay;
     const int max_width = min(top_k, max(1, static_cast<int>(params->tree_max_width)));
     const int suf_ml = params->suffix_hint.match_len;
@@ -3102,7 +3111,8 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
         if (tid == 0) {
             const int32_t anchor = params->block_ids[0];
             sm_raw_tok[0] = anchor;
-            seppia::kernels::TreeSpec& ts = params->tree_spec;
+            seppia::kernels::TreeSpec& ts = params->trace.tree;
+            params->trace.estimate = {};
             ts.num_nodes = k_nodes;
             ts.tokens[0] = anchor;
 #pragma unroll
@@ -3128,15 +3138,15 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
             const std::size_t h_off = static_cast<std::size_t>(s) * static_cast<std::size_t>(rank);
             load_pred_h_to_smem<Fmt>(pred_data, pred_scales, h_sel, pred_tok, h_off, rank, tid, sm_ph);
             __syncthreads();
-            if (warp < top_k) {
+            for (int c = warp; c < top_k; c += 16) {
                 const std::size_t c_idx = static_cast<std::size_t>(s) * static_cast<std::size_t>(top_k) +
-                                          static_cast<std::size_t>(warp);
+                                          static_cast<std::size_t>(c);
                 const float dot = dot_succ_warp<Fmt>(succ_data, succ_scales, sm_ph,
                                                      __ldg(cand_ids + c_idx), rank, lane);
                 if (lane == 0) {
                     float sc = __ldg(unary_logits + c_idx) + dot;
                     if (post_softcap > 0.0f) sc = post_softcap * tanhf(sc / post_softcap);
-                    sm_scores[warp] = sc;
+                    sm_scores[c] = sc;
                 }
             }
             __syncthreads();
@@ -3152,7 +3162,7 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                 const int32_t chosen =
                     cand_ids[static_cast<std::size_t>(s) * static_cast<std::size_t>(top_k) + best_c];
                 sm_raw_tok[s + 1] = chosen;
-                params->tree_spec.tokens[s + 1] = chosen;
+                params->trace.tree.tokens[s + 1] = chosen;
                 params->draft_tokens[s] = chosen;
             }
             __syncthreads();
@@ -3166,6 +3176,7 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
         sm_raw_dep[0] = 0;
         sm_raw_nch[0] = 0;
         sm_raw_prob[0] = 1.0f;
+        sm_true_prob[0] = 1.0f;
         sm_raw_q[0] = 1.0f;
         sm_cap[0] = 1.0f;
         sm_left[0] = 1.0f;
@@ -3180,8 +3191,10 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
     __syncthreads();
 
     const float inv_t = 1.0f / tree_temp;
+    // launch_draft / advance have already applied the draft temperature scale.
+    const float inv_raw = params->temperature > 0.f ? 1.f / fmaxf(params->temperature, 1.e-6f) : 1.f;
 
-    for (int step = 0; step < budget - 1; ++step) {
+    for (int step = 0; step < candidates - 1; ++step) {
         const int u = sm_expand_u;
         if (u >= 0) {
             const int s = static_cast<int>(sm_raw_dep[u]);
@@ -3190,15 +3203,15 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
             load_pred_h_to_smem<Fmt>(pred_data, pred_scales, h_sel, pred_tok, h_off, rank, tid, sm_ph);
             __syncthreads();
 
-            if (warp < top_k) {
+            for (int c = warp; c < top_k; c += 16) {
                 const std::size_t c_idx = static_cast<std::size_t>(s) * static_cast<std::size_t>(top_k) +
-                                          static_cast<std::size_t>(warp);
+                                          static_cast<std::size_t>(c);
                 const float dot = dot_succ_warp<Fmt>(succ_data, succ_scales, sm_ph,
                                                      __ldg(cand_ids + c_idx), rank, lane);
                 if (lane == 0) {
                     float sc = __ldg(unary_logits + c_idx) + dot;
                     if (post_softcap > 0.0f) sc = post_softcap * tanhf(sc / post_softcap);
-                    sm_scores[warp] = sc;
+                    sm_scores[c] = sc;
                 }
             }
             __syncthreads();
@@ -3234,23 +3247,29 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
             }
             __syncthreads();
 
-            if (tid < 16) {
+            if (tid < k_max_top_k) {
                 const bool valid_k = tid < top_k;
                 const float sc = valid_k ? sm_scores[tid] : -INFINITY;
                 float mx = sc;
 #pragma unroll
-                for (int off = 8; off > 0; off >>= 1) {
-                    mx = fmaxf(mx, __shfl_xor_sync(0xFFFFu, mx, off));
+                for (int off = 16; off > 0; off >>= 1) {
+                    mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFFu, mx, off));
                 }
                 const float e = valid_k ? __expf((sc - mx) * inv_t) : 0.0f;
+                const float e_raw = valid_k && adaptive ? __expf((sc - mx) * inv_raw) : 0.0f;
                 float sum_e = e;
+                float sum_raw = e_raw;
 #pragma unroll
-                for (int off = 8; off > 0; off >>= 1) {
-                    sum_e += __shfl_xor_sync(0xFFFFu, sum_e, off);
+                for (int off = 16; off > 0; off >>= 1) {
+                    sum_e += __shfl_xor_sync(0xFFFFFFFFu, sum_e, off);
+                    sum_raw += __shfl_xor_sync(0xFFFFFFFFu, sum_raw, off);
                 }
                 const float q = e / fmaxf(sum_e, 1e-30f);
                 sm_q[u][tid] = q;
-                float prob = q * sm_raw_prob[u] * depth_decay;
+                // Seppia ranks by the decayed path probability, independently
+                // of the temperature used for the 5/8 expected-token estimate.
+                float prob = e * ((sm_raw_prob[u] * depth_decay) / fmaxf(sum_e, 1e-30f));
+                float true_prob = sm_true_prob[u] * (e_raw / fmaxf(sum_raw, 1e-30f));
                 if (calibrated && valid_k) {
                     const float z = fminf(1.0f - 1.e-6f, fmaxf(1.e-6f, q));
                     const float log_odds = params->suffix_hint.fit.theta[0] * __logf(z / (1.f-z))
@@ -3261,17 +3280,19 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                     const float p_cond =
                         (u == 0) ? fminf(0.50f, 0.08f * static_cast<float>(suf_ml - 4)) : 0.80f;
                     prob = sm_raw_prob[u] * p_cond;
+                    true_prob = sm_true_prob[u] * p_cond;
                     sm_q[u][tid] = -1.f;
                 }
                 sm_cand_prob[u][tid] = prob;
+                sm_cand_true_prob[u][tid] = true_prob;
                 sm_cand_used[u][tid] = valid_k ? uint8_t{0} : uint8_t{1};
             }
             __syncthreads();
         }
 
-        if (tid < 128) {
-            const int ui = tid >> 4;
-            const int k = tid & 15;
+        if (tid < k_nodes * k_max_top_k) {
+            const int ui = warp;
+            const int k = lane;
             float p = (ui <= step && sm_raw_dep[ui] < k_slots && sm_raw_nch[ui] < max_width &&
                        sm_cand_used[ui][k] == 0)
                           ? sm_cand_prob[ui][k]
@@ -3298,15 +3319,15 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
             float best_p = sm_wbest_p[0];
             int best_idx = sm_wbest_i[0];
 #pragma unroll
-            for (int w = 1; w < 4; ++w) {
+            for (int w = 1; w < k_nodes; ++w) {
                 if (sm_wbest_p[w] > best_p ||
                     (sm_wbest_p[w] == best_p && sm_wbest_i[w] < best_idx)) {
                     best_p = sm_wbest_p[w];
                     best_idx = sm_wbest_i[w];
                 }
             }
-            const int best_u = best_idx >> 4;
-            const int best_c = best_idx & 15;
+            const int best_u = best_idx / k_max_top_k;
+            const int best_c = best_idx % k_max_top_k;
             const int v = step + 1;
             const int s_par = static_cast<int>(sm_raw_dep[best_u]);
             sm_cand_used[best_u][best_c] = 1;
@@ -3322,6 +3343,7 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
             sm_raw_dep[v] = static_cast<int8_t>(s_par + 1);
             sm_raw_nch[v] = 0;
             sm_raw_prob[v] = best_p;
+            sm_true_prob[v] = sm_cand_true_prob[best_u][best_c];
             sm_raw_q[v] = sm_q[best_u][best_c];
             sm_cap[v] = sm_left[best_u];
             sm_left[best_u] = fmaxf(0.f, sm_left[best_u] - best_p / fmaxf(sm_raw_prob[best_u], 1.e-20f));
@@ -3333,6 +3355,15 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
     }
 
     if (tid == 0) {
+        float e5 = 0.f, e8 = 0.f;
+        if (adaptive) {
+#pragma unroll
+            for (int r = 0; r < k_small_nodes; ++r) e5 += sm_true_prob[r];
+            e8 = e5;
+#pragma unroll
+            for (int r = k_small_nodes; r < k_nodes; ++r) e8 += sm_true_prob[r];
+        }
+        params->trace.estimate = {e5, e8};
         // Best-first insertion gives an ancestor-closed prefix. Choose its length
         // before DFS so every mask, recurrence slot and KV index agrees with m.
         // Charge only rows whose calibrated path chance covers marginal cost.
@@ -3384,16 +3415,16 @@ selector_tree_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
             }
         }
 
-        seppia::kernels::TreeSpec& ts = params->tree_spec;
+        seppia::kernels::TreeSpec& ts = params->trace.tree;
         ts.num_nodes = budget;
 #pragma unroll
         for (int b = 0; b < k_nodes; ++b) ts.child_mask[b] = 0;
 
         for (int b = 0; b < budget; ++b) {
             const int r = static_cast<int>(sm_dfs_to_raw[b]);
-            params->scores.probability[b] = sm_raw_q[r];
-            params->scores.cap[b] = sm_cap[r];
-            params->scores.chance[b] = sm_raw_prob[r];
+            params->trace.scores.probability[b] = sm_raw_q[r];
+            params->trace.scores.cap[b] = sm_cap[r];
+            params->trace.scores.chance[b] = sm_raw_prob[r];
             ts.tokens[b] = sm_raw_tok[r];
             if (b > 0) params->draft_tokens[b - 1] = sm_raw_tok[r];
             const int par =
@@ -4036,7 +4067,8 @@ void selector_tree(const int32_t* cand_ids, const float* unary_logits, const __n
                      pred_codebook.data != nullptr && succ_codebook.data != nullptr &&
                      params_dev != nullptr,
                  "dflash2::selector_tree: null pointer");
-    SEPPIA_CHECK(slots == seppia::kernels::k_max_tree_nodes - 1 && top_k >= 1 && top_k <= 16 &&
+    SEPPIA_CHECK(slots >= seppia::kernels::k_max_tree_nodes - 1 && slots < k_max_block_size &&
+                     top_k >= 1 && top_k <= k_max_top_k &&
                      rank >= 1 && rank <= k_max_selector_rank,
                  "dflash2::selector_tree: invalid shape");
     SEPPIA_CHECK(pred_codebook.format == succ_codebook.format,

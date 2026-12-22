@@ -1,5 +1,6 @@
 #include "models/common/head_policy.h"
 #include "models/qwen4/internal.h"
+#include "models/qwen4/splash_policy.h"
 
 #include "core/cuda_check.h"
 #include "core/check.h"
@@ -1942,6 +1943,12 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
                              tree_spec_dev);
         }
         const bool ok = (r.status != model::GraphReplay::fallback);
+        if (is_tree) {
+            auto& tree = splash_policy.last_tree;
+            if (!ok) ++tree.eager;
+            else if (r.status == model::GraphReplay::captured) ++tree.captures;
+            else ++tree.replays;
+        }
         const char* err = r.error ? r.error : "capture_fallback";
         if (record_snapshots) {
             perf::state().spec_graph.hit(ok, err);
@@ -1949,6 +1956,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
             perf::state().decode_graph.hit(ok, err);
         }
     } else {
+        if (is_tree) ++splash_policy.last_tree.eager;
         if (!graphs_enabled_) {
             if (record_snapshots) {
                 perf::state().spec_graph.hit(false, "disabled by config", false);

@@ -1,9 +1,13 @@
 //! Rust port of incoai/splash runtime/model/{VerifyBudget,StepCosts} at 2589261.
-//! The Windows path uses the 4/6/8-row Ada graph classes, one lane, no forced lookup
-//! rows. A draft guess affects scheduling only. The target always verifies its token.
+//! Tree-DFlash2 uses 5/8-row graphs. The original Splash policy remains selectable.
+//! A draft guess affects scheduling only. The target always verifies its token.
 //! Apache-2.0. See LICENSE-Splash and NOTICE.md.
 use serde_json::{Value, json};
 use std::{collections::VecDeque, ffi::c_void};
+#[path = "budget/tree.rs"]
+mod tree;
+pub use tree::Estimate;
+use tree::TreeBudget;
 // Splash stores both its prior and the fit between updates in float. Carrying
 // extra precision through a cap can change the active constraints at the next
 // damped Newton iteration. Use f64 only inside each fit, as upstream does.
@@ -250,6 +254,7 @@ impl Cost {
     }
 }
 pub struct Budget {
+    tree: Option<TreeBudget>,
     lanes: [Acceptance; 2],
     last_rows: [i32; 2],
     observed: [u64; 2],
@@ -267,6 +272,7 @@ pub struct Budget {
 impl Budget {
     pub fn new(enabled: bool, min: i32, current: bool, scale: f32, table: bool) -> Self {
         Self {
+            tree: None,
             lanes: Default::default(),
             last_rows: [8; 2],
             observed: [0; 2],
@@ -282,6 +288,12 @@ impl Budget {
             refits: 0,
         }
     }
+    pub fn with_tree(mut self, offloaded: bool) -> Self {
+        self.tree = Some(TreeBudget::new(offloaded));
+        self.current = false;
+        self.min = 5;
+        self
+    }
     pub fn initial(&self) -> Fit {
         Fit {
             theta: PRIOR.map(|v| v as f32),
@@ -293,6 +305,9 @@ impl Budget {
         }
     }
     fn observe(&mut self, r: &Round, next: &mut Fit) {
+        self.record(r, next, None);
+    }
+    fn record(&mut self, r: &Round, next: &mut Fit, estimate: Option<Estimate>) {
         let sampler = usize::from(r.sample != 0);
         // A sampled draw cannot select its own verification budget. Greedy
         // proposals may use their calibrated scores immediately.
@@ -302,6 +317,10 @@ impl Budget {
             0
         };
         if r.rows == 0 {
+            if let Some(tree) = &mut self.tree {
+                tree.begin();
+                self.last_rows[sampler] = 8;
+            }
             next.theta = self.lanes[sampler].theta.map(|v| v as f32);
             next.rows = self.last_rows[sampler];
             return;
@@ -317,6 +336,18 @@ impl Budget {
         self.cost.observe(r);
         self.emitted += r.emitted as u64;
         self.observed[sampler] += 1;
+        // Seppia ranks by decayed probability on the GPU. Only the legacy
+        // Splash selector consumes the learned log-odds, so skip its refits.
+        if let Some(tree) = &mut self.tree {
+            next.rows = tree.next_rows(
+                estimate.unwrap_or_default(),
+                r.rows,
+                r.milliseconds,
+                sampler != 0,
+            );
+            self.last_rows[sampler] = next.rows;
+            return;
+        }
         self.lanes[sampler].record(r);
         self.dirty[sampler] = true;
         if self.cost.count.is_multiple_of(REFIT) {
@@ -356,8 +387,9 @@ impl Budget {
         json!({"enabled":self.enabled,"cycles":self.cost.count,"refits":self.refits,"histogram":self.hist,
         "floor":self.cost.floor(),"greedy":self.lanes[0].theta,"sampled":self.lanes[1].theta,
         "per_mode":self.observed,"emitted_on_paths":self.emitted,"lagged_rows":self.last_rows,
-        "decision":if self.table{"step_table"}else if self.current{"current"}else{"lagged"},
-        "sampled_decision":"lagged","minimum":self.min,"scale":self.scale,
+        "decision":if self.tree.is_some(){"seppia_5_8"}else if self.table{"step_table"}else if self.current{"current"}else{"lagged"},
+        "sampled_decision":if self.tree.is_some(){"seppia_5_8"}else{"lagged"},"minimum":self.min,"scale":self.scale,
+        "tree":self.tree.as_ref().map(TreeBudget::stats),
         "class_ms":self.cost.prices(1.),
         "step_cost_ms": (self.cost.weight>0.).then(|| self.cost.line()),
         "labels":[self.lanes[0].data.len(),self.lanes[1].data.len()]})
@@ -367,6 +399,17 @@ pub unsafe extern "C" fn observe(ptr: *mut c_void, r: *const Round, fit: *mut Fi
     // SAFETY: synchronous calls on the same worker; the Box outlives splash_close.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         (&mut *ptr.cast::<Budget>()).observe(&*r, &mut *fit)
+    }));
+}
+pub unsafe extern "C" fn observe_tree(
+    ptr: *mut c_void,
+    r: *const Round,
+    estimate: *const Estimate,
+    fit: *mut Fit,
+) {
+    // SAFETY: splash_bind_tree supplies one estimate alongside each synchronous round.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        (&mut *ptr.cast::<Budget>()).record(&*r, &mut *fit, Some(*estimate))
     }));
 }
 #[cfg(test)]
@@ -392,6 +435,29 @@ mod tests {
         assert_eq!(a.data.len(), 2);
         assert!(a.data[0].hit);
         assert!(!a.data[1].hit);
+    }
+    #[test]
+    fn tree_observer_skips_splash_refits_and_resets_each_request() {
+        assert_eq!(std::mem::size_of::<Estimate>(), 8);
+        let mut b = Budget::new(true, 4, true, 1., false).with_tree(false);
+        let mut f = b.initial();
+        let meta = Estimate {
+            exp_tokens_5: 2.,
+            exp_tokens_8: 2.01,
+        };
+        let mut r = sample();
+        for _ in 0..64 {
+            r.rows = f.rows;
+            unsafe { observe_tree((&raw mut b).cast(), &r, &meta, &mut f) };
+            assert_eq!((f.min_current, f.rows), (0, 5));
+        }
+        assert_eq!(b.hist[8], 1);
+        assert_eq!(b.hist[5], 63);
+        assert_eq!(b.refits, 0);
+        assert!(b.lanes[0].data.is_empty());
+        b.observe(&Round::default(), &mut f);
+        assert_eq!(f.rows, 8);
+        assert_eq!(b.stats()["decision"], "seppia_5_8");
     }
     #[test]
     fn map_descends() {

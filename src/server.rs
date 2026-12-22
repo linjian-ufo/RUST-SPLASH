@@ -415,7 +415,7 @@ async fn route(
         let Some(i) = fleet.models.iter().position(|m| m.matches(requested)) else {
             return error(404, "model_not_found", false);
         };
-        if let Err(e) = fleet.models[i].verify() {
+        if let Err(e) = fleet.models[i].verify(fleet.settings.drafter) {
             return error(422, &format!("{e:#}"), false);
         }
         i

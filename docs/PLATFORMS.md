@@ -10,6 +10,8 @@ RUST-SPLASH has a CUDA inference server, a browser interface and Python clients.
 | Linux x86-64 | Locally on NVIDIA CUDA or on another host | [Build on Linux](#build-on-linux), open chat or use the API |
 | macOS on Apple silicon or Intel | On a connected Windows or Linux CUDA host | [Connect from a Mac](#connect-from-a-mac) with the browser, Python tools or an API client |
 
+For [Tree-DFlash2](../README.md#select-a-draft-policy), select the draft on the GPU host. Windows, Linux and macOS browsers can inspect the active policy, verification rounds and CUDA graph replays under **Inference details**.
+
 The [GPU guide](GPU.md) lists compatible NVIDIA cards and memory requirements. The Mac client needs no CUDA toolkit or model files. Local Metal, MPS and CPU inference are outside this backend. NVIDIA lists [CUDA 10.2 as the final release for macOS](https://docs.nvidia.com/cuda/archive/10.2/cuda-toolkit-release-notes/).
 
 ## Build on Linux
@@ -135,3 +137,5 @@ On Windows, Chromium handled a synthetic microphone, tab audio, WAV and an audio
 The default Windows and Linux builds were checked for all six native CUDA targets and the PTX fallback. The Linux tests covered both a single-target Ada build (`--cuda-arch 89`) and the default build. Running on a different GPU still requires hardware validation.
 
 The remote test used Windows OpenSSH to forward the browser and Python client to the Ubuntu server over loopback. Chromium received audio from an MP4 and a shared tab. WebKit received live results through the Python bridge. The test covered the connection used by the macOS instructions. No physical Mac or bare-metal Linux test was performed.
+
+For the Tree-DFlash2 update, the Ada build passed the same 12 CPU/CUDA selector checks on Windows with CUDA 13.5 and on Ubuntu 24.04 under WSL2 with CUDA 13.0. The checks cover 5 and 8 rows, top-k 7, 16 and 32, and greedy and sampled decoding. Chromium and WebKit on Windows displayed the active policy and row counts from a running Q4 server. The [three-round benchmark](../benchmarks/q4-drafts.md) was measured on Windows.

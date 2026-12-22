@@ -1,6 +1,6 @@
 //! The library and its engine live on the dedicated inference thread. Only the opaque
 //! cancellation flag is sendable. Rust copies callback bytes before returning to CUDA.
-use crate::budget::{self, Budget, Fit, Round};
+use crate::budget::{self, Budget, Estimate, Fit, Round};
 use crate::config::home;
 use anyhow::{Context, Result, bail, ensure};
 use libloading::Library;
@@ -13,6 +13,8 @@ use std::{
 };
 type Observer = unsafe extern "C" fn(Ptr, *const Round, *mut Fit);
 type Bind = unsafe extern "C" fn(Ptr, Observer, *const Fit);
+type TreeObserver = unsafe extern "C" fn(Ptr, *const Round, *const Estimate, *mut Fit);
+type BindTree = unsafe extern "C" fn(Ptr, TreeObserver, *const Fit);
 
 pub(crate) const ABI: i32 = 7;
 type Ptr = *mut c_void;
@@ -52,6 +54,7 @@ pub struct LibraryApi {
     run: Run,
     close: Release,
     bind: Bind,
+    bind_tree: BindTree,
     new_flag: unsafe extern "C" fn() -> Ptr,
     cancel: Release,
     free: Release,
@@ -74,6 +77,9 @@ impl LibraryApi {
             );
             Ok(Arc::new(Self {
                 bind: *lib.get(b"splash_bind\0")?,
+                bind_tree: *lib
+                    .get(b"splash_bind_tree\0")
+                    .context("The CUDA library lacks Tree-DFlash2 support. Rebuild the executable and native library together")?,
                 open: *lib.get(b"splash_open\0")?,
                 run: *lib.get(b"splash_run\0")?,
                 close: *lib.get(b"splash_close\0")?,
@@ -124,13 +130,20 @@ impl LibraryApi {
         let Some(ptr) = NonNull::new(ptr) else {
             bail!("{}", String::from_utf8_lossy(&output))
         };
-        let budget = Budget::new(
-            config["calibration"] == true,
+        let stats: Value = serde_json::from_slice(&output).inspect_err(|_| unsafe {
+            (self.close)(ptr.as_ptr());
+        })?;
+        let tree = stats["drafter"]["tree_policy"] == "seppia";
+        let mut budget = Budget::new(
+            (tree || config["calibration"] == true) && stats["splash"]["tree_enabled"] == true,
             config["min_rows"].as_i64().unwrap_or(4) as i32,
             config["current_budget"] == true,
             config["budget_scale"].as_f64().unwrap_or(1.) as f32,
             config["step_table"] == true,
         );
+        if tree {
+            budget = budget.with_tree(stats["splash"]["experts_offloaded"] == true);
+        }
         let fit = budget.initial();
         let engine = Engine {
             ptr,
@@ -138,9 +151,13 @@ impl LibraryApi {
             budget: Box::new(UnsafeCell::new(budget)),
         };
         unsafe {
-            (self.bind)(engine.budget.get().cast(), budget::observe, &fit);
+            if tree {
+                (self.bind_tree)(engine.budget.get().cast(), budget::observe_tree, &fit);
+            } else {
+                (self.bind)(engine.budget.get().cast(), budget::observe, &fit);
+            }
         }
-        Ok((engine, serde_json::from_slice(&output)?))
+        Ok((engine, stats))
     }
 }
 pub struct Flag {
@@ -250,7 +267,12 @@ impl Engine {
             },
         );
         let mut v: Value = serde_json::from_slice(&out)?;
-        v["splash"]["verify_budget"] = self.budget.get_mut().stats();
+        let mut budget = self.budget.get_mut().stats();
+        if v["last_request"]["tree_rounds"] == 0 && budget["tree"].is_object() {
+            // A request which bypassed speculation has no current path estimate.
+            budget["tree"]["expected_tokens"] = Value::Null;
+        }
+        v["splash"]["verify_budget"] = budget;
         Ok(v)
     }
 }

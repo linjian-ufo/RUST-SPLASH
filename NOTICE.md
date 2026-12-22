@@ -10,6 +10,8 @@ Seppia Copyright © 2026 ScrapeGraphAI Inc. (d/b/a Sfumato AI).
 
 The modified copy in `vendor/seppia` changes Qwen4 model loading, prefill, DFlash2 tree verification, cost feedback and the build configuration. Changes include Q8_0 and Q5_1 PLE support, draft output reordering, a hot-token table, variable verification sizes and full-vocabulary verification. The video path adds timestamped prompt segments and two-frame temporal patch projection in the Qwen4 vision encoder. The audio path adds feature placement during Qwen4 prefill.
 
+The single-request Tree-DFlash2 changes also draw on [Seppia v0.8.2 at ea36f3c](https://github.com/sfumato-ai/seppia/tree/ea36f3c35904ffc8603fcc630f0da66388678e55). The GPU selector and verification feedback adapt `src/models/common/dflash2/kernels/select.cu` and `src/models/qwen4/spec.cpp`. The Rust implementation in [src/budget/tree.rs](src/budget/tree.rs) adapts the 5/8-row selection policy from `src/models/common/spec/policy.cpp` and the Qwen4 path. The Seppia license and notices apply to these adaptations. The original Splash controller remains available separately.
+
 The embedded library retains the sampling defaults and omits the standalone Seppia CLI and upstream test targets. The original Inkling2 token ID ranking is stored in the same order as integer constants in `shortlist.cpp`. The Seppia license applies to Seppia and its derivatives. See the Additional Use Grant for production terms.
 
 ## Splash

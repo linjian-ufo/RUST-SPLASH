@@ -476,17 +476,14 @@ SpecStats Qwen4Runtime::run_spec_decode(
     // Q8_0 heads cannot use Seppia's Q6_K-only S8TC reduction. Reuse the same
     // full target logits as linear verification and reduce each row on-device.
     const bool sampled_tree = sampler.params.temperature > 0.0f;
-    const bool supports_tree_verify =
-        splash_policy.tree && drafter.supports_tree_mode() && !weights_->embed_on_host &&
-        (!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr) &&
-        (state_->kv_fmt == kv::Format::fp8 || state_->kv_fmt == kv::Format::bf16 ||
-         kv::is_sealed(state_->kv_fmt)) &&
-        !modifier.is_active();
-    if (supports_tree_verify && splash_budget.observe && splash_budget.fit.enabled) {
+    const bool supports_tree_verify = splash_policy.tree_ready && !modifier.is_active();
+    auto& tree_stats = splash_policy.last_tree;
+    if (splash_policy.tree_ready && modifier.is_active()) tree_stats.fallback = "logit_modifier";
+    if (supports_tree_verify && splash_budget.active()) {
         // Start from the right fit even on the first turn after changing sampler.
         SplashRound prepare{};
         prepare.sample = sampled_tree ? 1 : 0;
-        splash_budget.observe(splash_budget.opaque, &prepare, &splash_budget.fit);
+        splash_budget.record(prepare);
     }
     const float tree_temp = (sampler.params.temperature <= 0.0f) ? splash_policy.tree_temperature : 1.60f;
     const TreeModeGuard tree_guard{drafter};
@@ -557,6 +554,10 @@ SpecStats Qwen4Runtime::run_spec_decode(
         const bool is_wide = wide_k > 0;
         const bool is_tree = !is_wide && round_tree_ok && prop.tree_spec_dev != nullptr &&
                              rem_ctx >= k_max_decode_m;
+        if (supports_tree_verify && !is_tree) {
+            tree_stats.fallback = constrain_round ? "constraint" : is_wide ? "wide_suffix" :
+                                  rem_ctx < k_max_decode_m ? "context_tail" : "linear_proposal";
+        }
         int k_draft = 0;
         int accepted = 0;
         int32_t next_tok = 0;
@@ -578,14 +579,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
         } else if (is_tree) {
             const auto* tree_spec_dev =
                 static_cast<const kernels::TreeSpec*>(prop.tree_spec_dev);
-            const bool use_fit = splash_budget.observe && splash_budget.fit.enabled &&
-                                 splash_policy.width > 1 && (drafter.kind() == draft::Kind::dflash2 ||
-                                                             drafter.kind() == draft::Kind::hybrid);
+            const bool dflash = drafter.kind() == draft::Kind::dflash2 || drafter.kind() == draft::Kind::hybrid;
+            const bool use_fit = splash_budget.active() && splash_policy.width > 1 && dflash;
             const bool current = use_fit && splash_budget.fit.min_current > 0;
             int verify_rows = use_fit ? std::clamp(splash_budget.fit.rows, 2, 8) : k_max_decode_m;
-            struct Trace { kernels::TreeSpec tree; SplashScores scores; };
-            static_assert(offsetof(dflash2::DeviceParams, scores) -
-                          offsetof(dflash2::DeviceParams, tree_spec) == offsetof(Trace, scores));
+            using Trace = dflash2::TreeTrace;
             static_assert(sizeof(Trace) <= 1024);
             auto* trace_bytes = state_->io_pinned.data() + 3072;
             if (current) {
@@ -635,19 +633,28 @@ SpecStats Qwen4Runtime::run_spec_decode(
             CUDA_CHECK(cudaMemcpyAsync(state_->host_emitted_pinned, state_->dev_emitted,
                                        static_cast<std::size_t>(k_max_decode_m) * sizeof(int32_t),
                                        cudaMemcpyDeviceToHost, stream_.get()));
-            if (use_fit && !current) {
-                CUDA_CHECK(cudaMemcpyAsync(trace_bytes, tree_spec_dev, sizeof(Trace),
+            if (!current) {
+                CUDA_CHECK(cudaMemcpyAsync(trace_bytes, tree_spec_dev,
+                                           use_fit ? sizeof(Trace) : sizeof(kernels::TreeSpec),
                                            cudaMemcpyDeviceToHost, stream_.get()));
             }
             cuda::sync_download(stream_.get());
 
-            accepted = std::clamp(state_->host_accept_pinned->accepted, 0, k_max_decode_m - 1);
+            accepted = state_->host_accept_pinned->accepted;
             next_tok = state_->host_accept_pinned->next;
+            Trace trace{};
+            std::memcpy(&trace, trace_bytes, use_fit ? sizeof(trace) : sizeof(trace.tree));
+            SEPPIA_CHECK(trace.tree.num_nodes == verify_rows && accepted >= 0 && accepted < verify_rows,
+                         "Splash: verification budget disagrees with the CUDA graph");
+            ++tree_stats.rounds;
+            ++tree_stats.histogram[verify_rows];
+            for (int i = 1; i < verify_rows; ++i) {
+                if (trace.tree.parent[i] != i - 1) {
+                    ++tree_stats.branching;
+                    break;
+                }
+            }
             if (use_fit) {
-                Trace trace{};
-                std::memcpy(&trace, trace_bytes, sizeof(trace));
-                SEPPIA_CHECK(trace.tree.num_nodes == verify_rows && accepted < verify_rows,
-                             "Splash: verification budget disagrees with the CUDA graph");
                 const auto now = Clock::now();
                 SplashRound round{};
                 round.rows = verify_rows;
@@ -660,7 +667,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
                     round.tokens[i] = trace.tree.tokens[i];
                     if (i <= accepted) round.choices[i] = state_->host_emitted_pinned[i];
                 }
-                splash_budget.observe(splash_budget.opaque, &round, &splash_budget.fit);
+                splash_budget.record(round, trace.estimate);
                 round_start = Clock::now();
             }
             if (use_fast_topk) {
@@ -851,6 +858,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
         if (is_wide) {
             commit_wide_deferred(wide_stash, keep_acc + 1, round_pos);
         } else if (is_tree) {
+            tree_stats.accepted += std::min(accepted, emit_n);
             if (keep_acc < accepted) {
                 *state_->host_commit_count_pinned = keep_acc + 1;
                 CUDA_CHECK(cudaMemcpyAsync(&state_->dev_tree_commit->count,

@@ -15,8 +15,7 @@ namespace seppia::dflash2 {
 namespace {
 
 bool is_dflash2_arch_name(std::string_view arch) noexcept {
-    return arch == "DFlash2DraftModel" || arch == "DFlash2BeamDraftModel" ||
-           arch == "MiniMaxDFlash2DraftModel";
+    return arch.ends_with("DFlash2DraftModel") || arch.ends_with("DFlash2BeamDraftModel");
 }
 
 template <class T>

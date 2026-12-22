@@ -48,11 +48,13 @@
     if (models.length) select.value = s.key;
     else select.replaceChildren(new Option(s.model, s.key));
     const features = [metric(s.context_limit) + ' context'];
+    if (['dflash2','hybrid'].includes(s.drafter?.kind)) {
+      features.push((s.drafter.label || 'DFlash2') + (s.drafter.kind === 'hybrid' ? ' + suffix matching' : ''));
+    }
     if (s.has_vision ?? selected?.vision) features.push(VideoUI.enabled() ? 'Images / Video' : 'Vision');
     if (s.audio?.enabled) features.push('Direct audio');
-    if (s.drafter?.kind === 'dflash2') features.push('DFlash2');
-    if (s.drafter?.kind === 'hybrid') features.push('DFlash2 + suffix matching');
     print('#capabilities', features.join('  ·  '));
+    $('#capabilities').title = features.join('  ·  ');
     const transitions = {released:'Unloaded · Send to reload',loading:'Loading',releasing:'Unloading',failed:'Load failed'};
     if (s.state === 'ready') {
       const word = queue.waiting ? 'Queued ' + queue.waiting : queue.running ? 'Generating' : 'Ready';
@@ -67,21 +69,50 @@
     print('#last-wait',last?.ttft_s ? last.ttft_s < 1 ? Math.round(last.ttft_s*1000)+' ms' : last.ttft_s.toFixed(2)+' s' : '—');
     print('#last-speed', last?.decode_tok_s ? last.decode_tok_s.toFixed(1) + ' tok/s' : '—');
     print('#accepted',last?.spec_tokens_per_round ? last.spec_tokens_per_round.toFixed(2) + ' token' : '—');
+    const tree = last?.tree_rounds || 0;
+    const reason = {
+      constraint:'Output constraint', logit_modifier:'Penalty or bias', context_tail:'End of context',
+      linear_proposal:'Linear proposal', wide_suffix:'Long suffix match', no_verify_round:'No verification needed',
+      host_ple:'Host PLE staging', host_embeddings:'Host embeddings', draft_shape:'Incompatible draft',
+      kv_format:'Unsupported KV format', no_stash:'Verification buffer unavailable',
+    }[last?.tree_fallback || splash?.tree_unavailable];
+    $('#tree-info').hidden = !splash?.tree_requested;
+    print('#tree-rounds', tree ? tree.toLocaleString() + ' / ' + last.tree_graph_replays.toLocaleString() : reason || '—');
+    $('#tree-info').title = tree
+      ? tree + ' verification rounds, ' + last.tree_branching_rounds + ' with branches, ' +
+        last.tree_accepted_tokens + ' accepted draft tokens, ' + last.tree_graph_replays + ' CUDA graph replays' +
+        (reason ? '. Some rounds took a different path (' + reason + ')' : '')
+      : reason || 'Tree verification rounds and CUDA graph replays in the last request';
     print('#cycles', budget?.enabled ? (budget.cycles || 0).toLocaleString() + ' steps' : '—');
-    print('#refits',budget?.enabled ? (budget.refits || 0).toLocaleString() : '—');
+    const estimate = budget?.tree?.expected_tokens;
+    print('#policy-label', budget?.tree ? '5 / 8 row yield' : 'Refits');
+    $('#policy-info').title = budget?.tree
+      ? 'Expected tokens per step with 5 and 8 verification rows, including the first token'
+      : 'Online refits of the Splash policy';
+    print('#refits', budget?.tree ? (estimate?.map(n=>n.toFixed(2)).join(' / ') || '—')
+      : budget?.enabled ? (budget.refits || 0).toLocaleString() : '—');
     const line=budget?.step_cost_ms, dist=$('#row-dist');
     print('#step-cost',line && Number.isFinite(line[1]) ? line[1].toFixed(3)+' ms' : '—');
     print('#priority-count',(queue.promotions || 0).toLocaleString());
     $('#priority-row').hidden=!queue.promotions;
     dist.hidden=!budget?.enabled || !budget.cycles;
     if(!dist.hidden){
-      const h=budget.histogram, sizes=[2,4,6,8];
+      const h=budget.histogram;
+      const sizes=budget.tree?.rows || [2,3,4,5,6,7,8].filter(n=>n%2===0 || h[n]);
+      if(dist.dataset.rows!==sizes.join(',')){
+        dist.replaceChildren(...sizes.map(n=>{
+          const bar=document.createElement('i');
+          bar.dataset.rows=n;
+          return bar;
+        }));
+        dist.dataset.rows=sizes.join(',');
+      }
       const avg=h.reduce((total,n,index)=>total+n*index,0)/budget.cycles;
       print('#avg-rows',avg.toFixed(2)+' rows/step');
       const hint=sizes.map((rows,index)=>{
         dist.children[index].style.width=(100*h[rows]/budget.cycles)+'%';
         return rows+' rows × '+h[rows].toLocaleString()+' steps';
-      }).join('，');
+      }).join(', ');
       dist.title=hint;
       dist.setAttribute('aria-label',hint);
     }else print('#avg-rows','—');

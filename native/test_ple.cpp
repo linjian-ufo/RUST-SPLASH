@@ -116,8 +116,9 @@ static int run(bool five) {
     return bad;
 }
 #include "test_draft.h"
+#include "test_tree.h"
 int main() {
-    try { return (run(false)+run(true)+draft_test::run(512)+draft_test::run(7))!=0; }
+    try { return (run(false)+run(true)+draft_test::run(512)+draft_test::run(7)+tree_test::run())!=0; }
     catch(const std::exception& e){ std::fprintf(stderr,"%s\n",e.what());return 2; }
 }
 

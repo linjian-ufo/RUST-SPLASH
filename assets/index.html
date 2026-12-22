@@ -210,11 +210,12 @@
       <div class="pair" title="Server time to first token"><span>First token</span><span id="last-wait">—</span></div>
       <div class="pair"><span>Decode speed</span><span id="last-speed">—</span></div>
       <div class="pair"><span>Tokens per step</span><span id="accepted">—</span></div>
+      <div class="pair" id="tree-info" title="Tree verification rounds and CUDA graph replays in the last request" hidden><span>Tree / replays</span><span id="tree-rounds">—</span></div>
       <div class="pair"><span>Verification</span><span id="cycles">—</span></div>
-      <div class="pair"><span>Refits</span><span id="refits">—</span></div>
+      <div class="pair" id="policy-info"><span id="policy-label">Refits</span><span id="refits">—</span></div>
       <div class="pair" title="Estimated time to verify one additional row"><span>Cost per row</span><span id="step-cost">—</span></div>
       <div class="pair" title="Average number of verified rows per step, including the first row"><span>Batch size</span><span id="avg-rows">—</span></div>
-      <div id="row-dist" role="img" aria-label="No verification data yet" hidden><i></i><i></i><i></i><i></i></div>
+      <div id="row-dist" role="img" aria-label="No verification data yet" hidden></div>
       <div id="priority-row" class="pair" hidden title="Total priority increases while waiting for higher priority requests"><span>Promotions</span><span id="priority-count">—</span></div>
       <div class="pair"><span>Draft mode</span><span id="compact">—</span></div>
       <div class="pair"><span>PLE</span><span id="ple">—</span></div>

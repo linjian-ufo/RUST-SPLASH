@@ -8,9 +8,9 @@
 >
 > — linjian-ufo
 
-[Platforms](#platforms) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
+[Platforms](#platforms) · [Q4 draft comparison](#q4-draft-comparison) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
 
-RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image, video and direct audio input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2 and target-model inference in C++ and CUDA. Both run in the same process.
+RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image, video and direct audio input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2, Tree-DFlash2 and target-model inference in C++ and CUDA. Both run in the same process.
 
 ## Platforms
 
@@ -21,6 +21,46 @@ RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English ch
 | macOS · Apple silicon or Intel | Browser, microphone, file input, Python tools and API clients connected to a GPU host | [Connect from a Mac](docs/PLATFORMS.md#connect-from-a-mac) |
 
 On a Mac, use a Windows or Linux NVIDIA host for inference. There is no local Metal backend. Linux validation used Ubuntu 24.04 under WSL2. [See the test scope](docs/PLATFORMS.md#validation-scope).
+
+## Q4 draft comparison
+
+**Tree-DFlash2** uses the existing DFlash2 weights and a 5/8-row verification policy adapted from Seppia v0.8.2. Windows and Linux GPU hosts select it automatically for compatible drafts and default settings. The web interface shows the active policy and verification counts, including when connected from macOS.
+
+These are **decode tokens per second** on Windows with an RTX 4090 D 48 GB and profile 8, Qwen4-35B-A3B AD-IQ4_XS. Each round ran 114 text requests and 165 simulated tool requests per configuration. The pooled rate uses total tokens and time.
+
+| Suite | Configuration | Round 1 | Round 2 | Round 3 | Pooled |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Text | DFlash2 | 401.85 | 407.51 | 404.51 | 404.62 |
+| Text | DFLASH3-NB | 401.87 | 407.52 | 405.79 | 405.05 |
+| Text | Tree-DFlash2 | 405.89 | 407.54 | 406.05 | **406.49** |
+| Simulated tools | DFlash2 | 414.01 | 419.84 | 418.93 | 417.58 |
+| Simulated tools | DFLASH3-NB | 780.76 | 775.65 | 773.66 | **776.68** |
+| Simulated tools | Tree-DFlash2 | 407.24 | 408.84 | 408.32 | 408.13 |
+
+**Text throughput was close.** Tree-DFlash2 led by 0.46% over DFlash2, within the observed run-to-run variation. **DFLASH3-NB was fastest on simulated tool calls**, averaging 161.22 ms per response versus 216.86 ms for DFlash2 and 220.24 ms for Tree-DFlash2.
+
+Text uses streamed decode intervals. Simulated tools use server decode time and exclude external tool execution. DFlash2 and DFLASH3-NB both used the original Splash policy. The three configurations can produce different outputs.
+
+<details>
+<summary>Show pooled decode speed by task (tok/s)</summary>
+
+| Task | Requests per round | DFlash2 | DFLASH3-NB | Tree-DFlash2 |
+| --- | ---: | ---: | ---: | ---: |
+| All text | 114 | 404.62 | 405.05 | **406.49** |
+| Standard 80 | 80 | 486.74 | 488.23 | **493.60** |
+| Seppia 64 | 64 | 393.80 | **394.20** | 392.30 |
+| Short prompts | 60 | 444.76 | 446.20 | **451.40** |
+| Math | 10 | 701.40 | **717.86** | 715.07 |
+| Code | 20 | 765.22 | 759.80 | **770.03** |
+| Agent replay | 24 | 397.54 | 399.17 | **405.00** |
+| Chinese writing | 10 | **256.49** | 256.29 | 251.13 |
+| Simulated tools | 165 | 417.58 | **776.68** | 408.13 |
+
+Math is part of the short prompts. Standard 80 and Seppia 64 overlap. Tools are measured separately.
+
+</details>
+
+[All tasks and three rounds](benchmarks/q4-drafts.md) · [Numeric CSV](benchmarks/q4-drafts.csv) · [中文交互表，下载后离线打开](https://github.com/linjian-ufo/RUST-SPLASH/raw/refs/heads/main/benchmarks/q4-drafts.zh-CN.html) · [Select a draft policy](#select-a-draft-policy)
 
 ## Live listening
 
@@ -51,6 +91,7 @@ The benchmark machine is an RTX 4090 D 48 GB. The [GPU guide](docs/GPU.md) disti
 | --- | --- |
 | [Splash scheduler in Rust](src/scheduler.rs) | Gives interactive work priority. A request blocked by higher-priority work moves up one level for every 10 seconds of waiting. Idle models release GPU memory and reload on demand. |
 | [VerifyBudget and StepCosts in Rust](src/budget.rs) | Learns how often the target accepts draft candidates and estimates the time needed for one more verification row. The controller uses these estimates to choose the verification budget. |
+| [Tree-DFlash2 in Rust](src/budget/tree.rs) | Estimates how many tokens a five-row or eight-row tree can yield. Uses the estimated benefit and verification cost to choose the next size. |
 | [Seppia DFlash2](vendor/seppia/src/models/qwen4/spec.cpp) | Verifies candidate tokens on the GPU and feeds actual results and timings back to the Rust controller. |
 | [Format-specific CUDA kernels](vendor/seppia/src/models/qwen4/kernels.cu) | Uses supported Q8_0 and Q5_1 per-layer embedding layouts for direct GPU reads and fused conversion. The draft output optimization leaves the target model weights unchanged. |
 | [Video pipeline](src/video/) | Samples frames around scene changes, fits timestamped pairs into the remaining context and uses NVDEC with CPU fallback. |
@@ -134,7 +175,7 @@ Supply your own GGUF weights. DFlash2 draft weights and the vision projector are
 ]
 ```
 
-The `key` field is a short model selector. The draft directory must contain `config.json` and `model.safetensors`. Set `draft` or `vision` to `null` to omit that feature. Automatic prefill sizing uses memory estimates for the [six example profiles](config/models.example.json) when paths match. With custom paths, the engine uses backend defaults. To try the benchmark setting for profile 8, add `--prefill-chunk 8192` if there is sufficient free VRAM.
+The `key` field is a short model selector. The draft directory must contain `config.json` and either `model.safetensors` or a `model.safetensors.index.json` file with all referenced shards. The index takes precedence when both are present. Set `draft` or `vision` to `null` to omit that feature. Automatic prefill sizing uses memory estimates for the [six example profiles](config/models.example.json) when paths match. With custom paths, the engine uses backend defaults. To try the benchmark setting for profile 8, add `--prefill-chunk 8192` if there is sufficient free VRAM.
 
 For video input, place FFmpeg and FFprobe in `dist/media-tools/` or on `PATH`. See the [video guide](docs/VIDEO.md) for setup and codecs. For sound, install the [direct audio adapter](docs/AUDIO.md#install-on-the-gpu-host). Rebuild the application and native library together when upgrading.
 
@@ -187,6 +228,21 @@ $stats.splash.verify_budget
 ```
 
 Inspect `$stats.splash.verify_budget` after generation to check the verification rounds and refits. The server also implements common fields for `/v1/responses`, `/v1/messages`, `/tokenize` and `/metrics`. See [HTTP handling](src/server.rs) and [request conversion](src/protocol.rs) for the supported behavior.
+
+### Select a draft policy
+
+After building the application and CUDA library together, add one of these options to the launch command on the GPU host. For a Mac client, set the option on its Windows or Linux server.
+
+| Option | Behavior |
+| --- | --- |
+| `--drafter auto` (default) | Chooses Tree-DFlash2 for a compatible checkpoint and standard settings. Allows fallback when the tree is unavailable. |
+| `--drafter tree-dflash2 --draft-tokens 7` | Requires the Seppia 5/8-row policy at load time. Use a draft with `block_size >= 8`, `selector_top_k >= 2`, mapped PLE, width at least 2 and default budget controls. |
+| `--drafter splash` | Selects the original Splash controller. Use this for the DFlash2 and DFLASH3-NB benchmark baselines. |
+| `--linear` or `--no-draft` | Uses linear verification or disables the draft entirely. |
+
+Use `--draft-model <directory>` (alias `--drafter-path`) to override the selected draft. Tree-DFlash2 can reuse the same folder as DFlash2. For DFLASH3-NB, point to its own compatible directory. See the [three configurations](benchmarks/q4-drafts.md#what-changed-between-configurations).
+
+Inspect `GET /v1/stats` for `drafter.tree_policy`, `last_request.tree_rounds` and `last_request.tree_histogram`. Some constrained requests can bypass tree verification even with the policy loaded. The response reports the reason in `last_request.tree_fallback` when available.
 
 ## Credits
 

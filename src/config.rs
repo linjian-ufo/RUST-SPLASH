@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +14,7 @@ pub const DEFAULT_CTX: u32 = 524288;
 #[derive(Parser)]
 #[command(
     version,
-    about = "RUST-SPLASH · Windows and Linux / Rust + CUDA 13.5 / DFlash2",
+    about = "RUST-SPLASH · Windows and Linux / Rust + CUDA 13.5 / Tree-DFlash2",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -44,6 +44,16 @@ pub enum Action {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum Drafter {
+    #[default]
+    #[value(alias = "dflash2")]
+    Auto,
+    #[value(name = "tree-dflash2")]
+    TreeDflash2,
+    Splash,
+}
+
 #[derive(Clone, Debug, Args)]
 pub struct Serve {
     #[arg(
@@ -55,8 +65,20 @@ pub struct Serve {
     pub model: String,
     #[arg(long)]
     pub model_dir: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(
+        long,
+        visible_alias = "drafter-path",
+        help = "Directory containing DFlash2 config.json and safetensors weights"
+    )]
     pub draft_model: Option<PathBuf>,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "auto",
+        ignore_case = true,
+        help = "Select Tree-DFlash2 when compatible (auto), require the 5/8-row policy (tree-dflash2) or use the original Splash policy (splash)"
+    )]
+    pub drafter: Drafter,
     #[arg(long)]
     pub mmproj: Option<PathBuf>,
     #[arg(long)]
@@ -119,11 +141,12 @@ pub struct Serve {
         help = "Relative cost per additional verification row, from 0.1 to 3.0"
     )]
     pub budget_scale: f32,
-    #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u8).range(2..=8))]
-    pub min_rows: u8,
+    #[arg(long,value_parser=clap::value_parser!(u8).range(2..=8),help="Minimum verification rows for the original Splash policy (default 4)")]
+    pub min_rows: Option<u8>,
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u32).range(0..=16384))]
     pub prefill_chunk: u32,
-    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=7))]
+    #[arg(long,visible_alias="draft-tokens",default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=7),
+        help="Use 0 for automatic sizing, 7 for the full draft block or 1–6 for linear DFlash2")]
     pub draft_len: u8,
     #[arg(long, default_value_t = 1.25)]
     pub tree_temp: f32,
@@ -131,6 +154,20 @@ pub struct Serve {
     pub decay: f32,
     #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u8).range(1..=4))]
     pub width: u8,
+}
+impl Serve {
+    fn use_seppia_tree(&self) -> bool {
+        self.drafter != Drafter::Splash
+            && !self.no_draft
+            && !self.linear
+            && !self.no_calibration
+            && !self.lagged_budget
+            && !self.step_table
+            && self.min_rows.is_none()
+            && self.budget_scale == 1.
+            && self.width > 1
+            && matches!(self.draft_len, 0 | 7)
+    }
 }
 fn context(s: &str) -> Result<u32, String> {
     let s = s.trim().to_ascii_lowercase();
@@ -233,6 +270,81 @@ fn check_gguf(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+fn check_draft(dir: &Path, strict_tree: bool) -> Result<()> {
+    let cfg = dir.join("config.json");
+    let config: Value = serde_json::from_slice(
+        &fs::read(&cfg).with_context(|| format!("Missing {}", cfg.display()))?,
+    )
+    .with_context(|| format!("Invalid draft configuration {}", cfg.display()))?;
+    let draft = &config["dflash_config"];
+    // Defaults apply only to absent fields. A malformed value must not pass
+    // doctor as an eight-slot checkpoint and fail later during model loading.
+    let number =
+        |value: Option<&Value>, default: u64| value.map_or(default, |v| v.as_u64().unwrap_or(0));
+    let block = number(
+        draft.get("block_size").or_else(|| config.get("block_size")),
+        8,
+    );
+    let top_k = number(draft.get("selector_top_k"), 16);
+    ensure!(
+        draft["selector_rank"]
+            .as_u64()
+            .is_some_and(|n| (1..=1024).contains(&n))
+            && (1..=32).contains(&top_k)
+            && (2..=16).contains(&block),
+        "Unsupported DFlash2 configuration {}",
+        cfg.display()
+    );
+    ensure!(
+        !strict_tree || (block >= 8 && top_k >= 2),
+        "Tree-DFlash2 requires block_size >= 8 and selector_top_k >= 2. Found {block} and {top_k}"
+    );
+
+    // Match the native safetensors loader's index-first resolution.
+    let index = dir.join("model.safetensors.index.json");
+    let mut files = std::collections::BTreeSet::new();
+    if index.is_file() {
+        let j: Value = serde_json::from_slice(&fs::read(&index)?)
+            .with_context(|| format!("Invalid DFlash2 index {}", index.display()))?;
+        let map = j["weight_map"]
+            .as_object()
+            .filter(|m| !m.is_empty())
+            .context("DFlash2 index requires a nonempty weight_map")?;
+        for entry in map.values() {
+            let path = Path::new(entry.as_str().context("Invalid DFlash2 shard path")?);
+            ensure!(
+                path.extension().is_some_and(|ext| ext == "safetensors")
+                    && path.components().all(|c| matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )),
+                "Invalid DFlash2 shard path {}",
+                path.display()
+            );
+            files.insert(dir.join(path));
+        }
+    } else {
+        files.insert(dir.join("model.safetensors"));
+    }
+    for file in files {
+        let mut reader = fs::File::open(&file)
+            .with_context(|| format!("Cannot open DFlash2 weights {}", file.display()))?;
+        let meta = reader.metadata()?;
+        let mut prefix = [0; 9];
+        reader
+            .read_exact(&mut prefix)
+            .with_context(|| format!("Incomplete DFlash2 weights {}", file.display()))?;
+        let header = u64::from_le_bytes(prefix[..8].try_into().unwrap());
+        ensure!(
+            meta.is_file()
+                && prefix[8] == b'{'
+                && (2..=meta.len().saturating_sub(8)).contains(&header),
+            "Invalid DFlash2 weights {}",
+            file.display()
+        );
+    }
+    Ok(())
+}
 impl Model {
     /// Keep headroom beyond the observed allocation deltas on this machine.
     /// They apply to the six packaged 512K configurations only.
@@ -278,7 +390,7 @@ impl Model {
             _ => 0,
         }
     }
-    pub fn verify(&self) -> Result<()> {
+    pub fn verify(&self, mode: Drafter) -> Result<()> {
         if self.model.is_dir() {
             ensure!(
                 self.model.join("config.json").is_file(),
@@ -303,16 +415,11 @@ impl Model {
             check_gguf(file)?;
         }
         if let Some(dir) = &self.draft {
-            let cfg = dir.join("config.json");
-            let _: Value = serde_json::from_slice(
-                &fs::read(&cfg).with_context(|| format!("Missing {}", cfg.display()))?,
-            )?;
+            check_draft(dir, mode == Drafter::TreeDflash2)?;
+        } else {
             ensure!(
-                fs::metadata(dir.join("model.safetensors"))
-                    .context("Missing DFlash2 weights")?
-                    .len()
-                    > 1024,
-                "Invalid DFlash2 file"
+                mode != Drafter::TreeDflash2,
+                "Tree-DFlash2 requires --draft-model or a draft directory in the model catalog"
             );
         }
         Ok(())
@@ -341,13 +448,18 @@ impl Model {
             "limits":{"video_bytes":if video{crate::video::MAX_BYTES}else{0},"videos":if video{crate::video::MAX_FILES}else{0},"request_bytes":33554432,"images":16,"image_bytes":16777216,"image_source_pixels":67108864,"pdf_bytes":0,"pdf_pages":0}})
     }
     pub fn native_config(&self, s: &Serve, free_mib: Option<u64>) -> Value {
+        let tree = self.draft.is_some() && !s.linear && matches!(s.draft_len, 0 | 7);
+        let seppia_tree = tree && s.use_seppia_tree();
         json!({"id":self.id,"model":self.model,"vision":self.vision,"draft":self.draft,"lora":s.lora,
             "context":s.max_context,"budget":s.max_memory.unwrap_or(0),"chunk":self.prefill_chunk(s,free_mib),
-            "embed_host":!s.gpu_embed,"tree":!s.linear,"mapped":!s.host_ple,"draft_len":s.draft_len,
+            "embed_host":!s.gpu_embed,"tree":tree,"mapped":!s.host_ple,
+            "draft_len":if seppia_tree {7} else {s.draft_len},
+            "seppia_tree":seppia_tree,"require_tree":s.drafter==Drafter::TreeDflash2,
             "tree_temp":s.tree_temp,"decay":s.decay,"width":s.width,
             "compact_draft":!s.no_draft_q4,
             "suffix":s.suffix,"current_budget":!s.lagged_budget,"budget_scale":s.budget_scale,"step_table":s.step_table,
-            "calibration":!s.no_calibration&&!s.linear&&s.width>1&&s.draft_len==0&&self.draft.is_some(),"min_rows":s.min_rows})
+            "calibration":tree && !seppia_tree && !s.no_calibration && s.width>1,
+            "min_rows":s.min_rows.unwrap_or(4)})
     }
 }
 pub fn catalog(path: Option<&Path>) -> Result<Vec<Model>> {
@@ -373,6 +485,10 @@ pub fn catalog(path: Option<&Path>) -> Result<Vec<Model>> {
     Ok(models)
 }
 pub fn configure(models: &mut Vec<Model>, s: &Serve) -> Result<usize> {
+    ensure!(
+        s.drafter != Drafter::TreeDflash2 || (s.use_seppia_tree() && !s.host_ple),
+        "--drafter tree-dflash2 requires 7 draft tokens, width >= 2, mapped PLE and default budget settings. Remove conflicting options or use --drafter auto"
+    );
     ensure!(
         (0.1..=3.0).contains(&s.budget_scale)
             && s.tree_temp.is_finite()
@@ -415,12 +531,118 @@ pub fn configure(models: &mut Vec<Model>, s: &Serve) -> Result<usize> {
             "Use --model-dir to specify a single base model when using LoRA"
         );
     }
-    models[i].verify()?;
+    models[i].verify(s.drafter)?;
     Ok(i)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn serve(args: &[&str]) -> Box<Serve> {
+        let Some(Action::Serve(s)) =
+            Cli::parse_from(["splash", "serve"].into_iter().chain(args.iter().copied())).command
+        else {
+            unreachable!()
+        };
+        s
+    }
+    #[test]
+    fn tree_defaults_and_legacy_controls() {
+        let mut models: Vec<Model> =
+            serde_json::from_str(include_str!("../config/models.example.json")).unwrap();
+        let auto = serve(&[]);
+        for model in &models {
+            let v = model.native_config(&auto, None);
+            assert_eq!(v["draft_len"], 7);
+            assert!(v["tree"] == true && v["seppia_tree"] == true && v["calibration"] == false);
+        }
+        let explicit = serve(&[
+            "--drafter",
+            "Tree-DFlash2",
+            "--draft-tokens",
+            "7",
+            "--drafter-path",
+            "weights",
+        ]);
+        assert_eq!(explicit.draft_model.as_deref(), Some(Path::new("weights")));
+        assert!(explicit.use_seppia_tree());
+        assert!(serve(&["--drafter", "dflash2", "--suffix"]).use_seppia_tree());
+        let legacy = serve(&["--drafter", "splash", "--draft-tokens", "7"]);
+        let cfg = models[0].native_config(&legacy, None);
+        assert!(cfg["calibration"] == true && cfg["seppia_tree"] == false);
+        for args in [
+            &["--drafter", "splash"][..],
+            &["--step-table"],
+            &["--min-rows", "4"],
+            &["--lagged-budget"],
+            &["--budget-scale", "1.2"],
+            &["--width", "1"],
+            &["--no-calibration"],
+            &["--linear"],
+            &["--draft-len", "6"],
+        ] {
+            let cfg = models[0].native_config(&serve(args), None);
+            assert_eq!(cfg["seppia_tree"], false, "{args:?}");
+        }
+        for args in [
+            &["--linear"][..],
+            &["--no-draft"],
+            &["--draft-len", "4"],
+            &["--step-table"],
+            &["--host-ple"],
+        ] {
+            let strict = serve(&[&["--drafter", "tree-dflash2"][..], args].concat());
+            let err = configure(&mut models, &strict).unwrap_err();
+            assert!(err.to_string().contains("tree-dflash2"));
+        }
+    }
+    #[test]
+    fn draft_checkpoints_and_index_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let config = |block| {
+            fs::write(
+                p.join("config.json"),
+                json!({
+                    "dflash_config":{"block_size":block,"selector_rank":256,"selector_top_k":32}
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        config(4);
+        let mut weights = 64_u64.to_le_bytes().to_vec();
+        weights.extend_from_slice(br#"{"x":{"dtype":"U8","shape":[1],"data_offsets":[0,1]}}"#);
+        weights.resize(72, b' ');
+        weights.push(1);
+        fs::write(p.join("model.safetensors"), &weights).unwrap();
+        check_draft(p, false).unwrap();
+        assert!(check_draft(p, true).is_err());
+        config(8);
+        check_draft(p, true).unwrap();
+        for invalid in [json!(0), json!(33), json!("16"), Value::Null] {
+            let cfg = json!({"dflash_config":{"selector_rank":256,"selector_top_k":invalid}});
+            fs::write(p.join("config.json"), cfg.to_string()).unwrap();
+            assert!(check_draft(p, false).is_err());
+        }
+        config(16);
+        check_draft(p, true).unwrap();
+        let index = |shard| {
+            fs::write(
+                p.join("model.safetensors.index.json"),
+                json!({"weight_map":{"fc.weight":shard,"other":"a.safetensors"}}).to_string(),
+            )
+            .unwrap()
+        };
+        index("b.safetensors");
+        fs::write(p.join("a.safetensors"), &weights).unwrap();
+        assert!(check_draft(p, true).is_err());
+        fs::write(p.join("b.safetensors"), &weights[..32]).unwrap();
+        assert!(check_draft(p, true).is_err());
+        fs::write(p.join("b.safetensors"), &weights).unwrap();
+        check_draft(p, true).unwrap();
+        index("../b.safetensors");
+        assert!(check_draft(p, true).is_err());
+    }
     #[test]
     fn capacities() {
         assert_eq!(context("512K").unwrap(), DEFAULT_CTX);

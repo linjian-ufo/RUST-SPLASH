@@ -58,9 +58,10 @@ struct Runtime {
     text::GrammarEngine grammar;
     ImageOptions vision;
     std::unique_ptr<Engine> engine;
+    std::string tree_policy;
     std::vector<int32_t> stops;
     std::optional<std::string> parser_stop;
-    Runtime(const Options& o, const std::string& name) : id(name),
+    Runtime(const Options& o, const std::string& name, const Json& cfg) : id(name),
         fmt(models::load_chat_format(o.model_path)),
         defaults(cli::sampling::load(o.model_path).values), grammar(fmt),
         engine(open_engine(o)), stops(fmt.stop_ids()) {
@@ -71,6 +72,13 @@ struct Runtime {
         if (o.vision_path && !vision.enabled) throw std::runtime_error("vision initialization failed");
         if (o.drafter.weights_path && engine->live_stats().drafter != o.overrides.drafter)
             throw std::runtime_error("DFlash2 initialization failed");
+        if (cfg.value("require_tree", false) && !splash_policy.tree_ready)
+            throw std::runtime_error(std::string("Tree-DFlash2 unavailable: ") + splash_policy.unavailable);
+        tree_policy = !o.drafter.weights_path ? "off" :
+                      !splash_policy.tree_ready ? "linear" :
+                      splash_policy.width == 1 ? "chain" :
+                      splash_policy.seppia_tree ? "seppia" :
+                      cfg.value("calibration", false) ? "splash" : "fixed";
     }
     Json stats() const {
         auto j = stats_json(engine->live_stats(), {});
@@ -79,10 +87,35 @@ struct Runtime {
         if (parser_stop && j["last_request"]["finish"] == "cancelled")
             j["last_request"]["finish"] = *parser_stop;
         j["model"] = id;
+        const auto& p = splash_policy;
+        const auto& t = p.last_tree;
+        auto& drafter = j["drafter"];
+        drafter["tree_policy"] = tree_policy;
+        if (p.draft_tokens > 0) {
+            drafter["label"] = tree_policy == "seppia" ? "Tree-DFlash2" :
+                               tree_policy == "splash" ? "DFlash2 · Splash" :
+                               tree_policy == "fixed" ? "DFlash2 · fixed tree" :
+                               tree_policy == "chain" ? "DFlash2 · single branch" : "DFlash2 · linear";
+            drafter["format"] = std::string(p.draft_format);
+            drafter["draft_tokens"] = p.draft_tokens;
+            drafter["block_size"] = p.block_size;
+            drafter["selector_top_k"] = p.selector_top_k;
+        }
+        auto& last = j["last_request"];
+        last["tree_rounds"] = t.rounds;
+        last["tree_branching_rounds"] = t.branching;
+        last["tree_accepted_tokens"] = t.accepted;
+        last["tree_graph_replays"] = t.replays;
+        last["tree_graph_captures"] = t.captures;
+        last["tree_eager_rounds"] = t.eager;
+        last["tree_histogram"] = t.histogram;
+        if (t.fallback) last["tree_fallback"] = t.fallback;
         j["splash"] = {{"cuda",CUDART_VERSION},{"ple_mapped",splash_policy.mapped},
                        {"compact_rows",splash_policy.compact_rows},{"compact_passes",splash_policy.compact_passes},
-                       {"tree_enabled",splash_policy.tree},{"tree_temperature",splash_policy.tree_temperature},
+                       {"tree_enabled",p.tree_ready},{"tree_requested",p.tree},
+                       {"experts_offloaded",p.offloaded},{"tree_temperature",splash_policy.tree_temperature},
                        {"depth_decay",splash_policy.depth_decay},{"tree_width",splash_policy.width}};
+        if (p.unavailable) j["splash"]["tree_unavailable"] = p.unavailable;
         return j;
     }
     void execute(std::string_view mode, const Json& body, Api api, Output& out,
@@ -221,8 +254,12 @@ struct Runtime {
             return !out.abort->load(std::memory_order_relaxed) && !parser.finished();
         };
         parser_stop.reset();
+        splash_policy.last_tree = {};
         const GenerateStats st=engine->generate(Prompt{req.prompt_ids,req.images,req.checkpoint_split,spans},
             req.max_new_tokens,req.sampling,stops,on_tokens,CancelToken{out.abort});
+        auto& tree = splash_policy.last_tree;
+        if (splash_policy.tree_ready && !tree.rounds && !tree.fallback)
+            tree.fallback = cap - input <= 8 ? "context_tail" : "no_verify_round";
         if (out.abort->load()) return;
         const bool parser_completed = parser.finished();
         parser.finish(deltas); flush();
@@ -235,9 +272,14 @@ struct Runtime {
 };
 }
 static_assert(sizeof(seppia::SplashFit)==64 && sizeof(seppia::SplashRound)==216);
+static_assert(sizeof(seppia::TreeEstimate)==8);
 SPLASH_EXPORT int splash_abi() noexcept {return 7;}
 SPLASH_EXPORT void splash_bind(void* context, seppia::SplashObserve observe, const seppia::SplashFit* fit) noexcept {
     seppia::splash_budget = {observe, context, *fit};
+}
+// Existing ABI 7 clients continue to bind the original observer.
+SPLASH_EXPORT void splash_bind_tree(void* context, seppia::TreeObserve observe, const seppia::SplashFit* fit) noexcept {
+    seppia::splash_budget = {nullptr, context, *fit, observe};
 }
 SPLASH_EXPORT Flag* splash_flag() noexcept {return new(std::nothrow) Flag(false);}
 SPLASH_EXPORT void splash_abort(Flag* flag) noexcept {flag->store(true,std::memory_order_relaxed);}
@@ -274,11 +316,12 @@ SPLASH_EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* a
         splash_policy={};
         splash_policy.mapped_ple=cfg.value("mapped",true);
         splash_policy.compact_draft=cfg.value("compact_draft",true);
-        splash_policy.tree=cfg.value("tree",true);
+        splash_policy.tree=o.drafter.weights_path.has_value() && cfg.value("tree",true);
+        splash_policy.seppia_tree=cfg.value("seppia_tree",false);
         splash_policy.tree_temperature=cfg.value("tree_temp",1.25f);
         splash_policy.depth_decay=cfg.value("decay",0.95f);
         splash_policy.width=cfg.value("width",4);
-        auto model=std::make_unique<Runtime>(o,cfg.at("id").get<std::string>());
+        auto model=std::make_unique<Runtime>(o,cfg.at("id").get<std::string>(),cfg);
         out.reply(model->stats());
         return model.release();
     } catch (const std::exception& e) {out.error(Api::chat_completions,500,e.what());}

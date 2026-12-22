@@ -169,7 +169,7 @@ async fn main() -> Result<()> {
         Action::Doctor | Action::List => {
             let mut good = true;
             for m in &models {
-                let state = match m.verify() {
+                let state = match m.verify(config::Drafter::Auto) {
                     Ok(()) => "OK".to_string(),
                     Err(e) => {
                         good = false;

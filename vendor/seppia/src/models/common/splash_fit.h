@@ -15,6 +15,11 @@ struct SplashScores {
     float cap[8];
     float chance[8];
 };
+// Seppia v0.8.2 solo Tree-DFlash2 estimates for a 7-token draft.
+struct TreeEstimate {
+    float exp_tokens_5;
+    float exp_tokens_8;
+};
 struct SplashRound {
     int32_t rows;
     int32_t emitted;
@@ -26,10 +31,17 @@ struct SplashRound {
     double milliseconds;
 };
 using SplashObserve = void (*)(void*, const SplashRound*, SplashFit*);
+using TreeObserve = void (*)(void*, const SplashRound*, const TreeEstimate*, SplashFit*);
 struct SplashBudget {
     SplashObserve observe = nullptr;
     void* opaque = nullptr;
     SplashFit fit;
+    TreeObserve observe_tree = nullptr;
+    bool active() const noexcept { return fit.enabled && (observe || observe_tree); }
+    void record(const SplashRound& round, const TreeEstimate& estimate = {}) {
+        if (observe_tree) observe_tree(opaque, &round, &estimate, &fit);
+        else if (observe) observe(opaque, &round, &fit);
+    }
 };
 #ifndef __CUDACC__
 inline thread_local SplashBudget splash_budget{};

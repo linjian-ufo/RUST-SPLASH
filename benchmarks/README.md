@@ -1,6 +1,8 @@
 # RUST-SPLASH benchmark results
 
-[Project overview](../README.md) · [Download the numeric results](results.csv)
+[Project overview](../README.md) · [Q4 draft comparison, three rounds](q4-drafts.md) · [Six-profile numeric results](results.csv)
+
+## Six profiles against Seppia
 
 These measurements come from the Windows Rust + CUDA benchmark completed on December 14, 2026. They cover six Qwen4-35B-A3B weight sets on one NVIDIA GeForce RTX 4090 D 48 GB with driver 621.24. Each row compares the same weights and prompts across the two engines. Profile numbers distinguish different checkpoints that share a quantization label. The results describe the local build used for the benchmark, before the English interface and example paths were prepared.
 
