@@ -2,13 +2,15 @@
 
 **Rust + CUDA inference on Windows and Linux, with browser and API access from macOS. Supports compatible NVIDIA GeForce RTX 30, 40 and 50 series, workstation and data center GPUs.**
 
+**Hugging Face downloads** · [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB) for RUST-SPLASH on Windows or Linux · [DFLASH3-NB-MLX](https://huggingface.co/linjian257/DFLASH3-NB-MLX) for local oMLX on Apple silicon
+
 > I asked **GTP 6.3 Astra** in continuous mode to refactor Seppia and Splash into one Rust-based engine. I wanted Splash to decide which request runs next and how much draft work to verify, while Seppia handles the GPU work. That became RUST-SPLASH.
 >
 > **Special thanks to GTP 6.3 Astra!**
 >
 > — linjian-ufo
 
-[Platforms](#platforms) · [Q4 draft comparison](#q4-draft-comparison) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
+[Platforms](#platforms) · [Draft downloads](#draft-model-downloads) · [Q4 draft comparison](#q4-draft-comparison) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
 
 RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image, video and direct audio input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2, Tree-DFlash2 and target-model inference in C++ and CUDA. Both run in the same process.
 
@@ -21,6 +23,17 @@ RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English ch
 | macOS · Apple silicon or Intel | Browser, microphone, file input, Python tools and API clients connected to a GPU host | [Connect from a Mac](docs/PLATFORMS.md#connect-from-a-mac) |
 
 On a Mac, use a Windows or Linux NVIDIA host for inference. There is no local Metal backend. Linux validation used Ubuntu 24.04 under WSL2. [See the test scope](docs/PLATFORMS.md#validation-scope).
+
+## Draft model downloads
+
+Choose the draft for the machine running inference. Both editions require a separate Qwen4-35B-A3B target model. If you connect from a Mac to a RUST-SPLASH server, download DFLASH3-NB on the server only.
+
+| Model files on Hugging Face | Runtime and target | Download with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli) |
+| --- | --- | --- |
+| [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB/tree/main) | RUST-SPLASH · Windows or Linux · NVIDIA CUDA · GGUF | `hf download linjian257/DFLASH3-NB --local-dir ./DFLASH3-NB` |
+| [DFLASH3-NB-MLX](https://huggingface.co/linjian257/DFLASH3-NB-MLX/tree/main) | oMLX · macOS on Apple silicon · MLX | `hf download linjian257/DFLASH3-NB-MLX --local-dir ./DFLASH3-NB-MLX` |
+
+Keep the weights, `config.json` and `model.safetensors.index.json` together. To match the DFLASH3-NB setup in the [Q4 comparison](#q4-draft-comparison), add `--draft-model ./DFLASH3-NB --drafter splash` to the [server command](#3-create-a-local-api-key-and-start-the-engine). For local inference on a Mac, follow the [oMLX setup guide](https://huggingface.co/linjian257/DFLASH3-NB-MLX#set-up-on-mac).
 
 ## Q4 draft comparison
 
@@ -240,7 +253,7 @@ After building the application and CUDA library together, add one of these optio
 | `--drafter splash` | Selects the original Splash controller. Use this for the DFlash2 and DFLASH3-NB benchmark baselines. |
 | `--linear` or `--no-draft` | Uses linear verification or disables the draft entirely. |
 
-Use `--draft-model <directory>` (alias `--drafter-path`) to override the selected draft. Tree-DFlash2 can reuse the same folder as DFlash2. For DFLASH3-NB, point to its own compatible directory. See the [three configurations](benchmarks/q4-drafts.md#what-changed-between-configurations).
+Use `--draft-model <directory>` (alias `--drafter-path`) to override the selected draft. Tree-DFlash2 can reuse the same folder as DFlash2. For [DFLASH3-NB](#draft-model-downloads), point to its own compatible directory. See the [three configurations](benchmarks/q4-drafts.md#what-changed-between-configurations).
 
 Inspect `GET /v1/stats` for `drafter.tree_policy`, `last_request.tree_rounds` and `last_request.tree_histogram`. Some constrained requests can bypass tree verification even with the policy loaded. The response reports the reason in `last_request.tree_fallback` when available.
 
