@@ -597,48 +597,64 @@ SpecStats Qwen4Runtime::run_spec_decode(
                 SEPPIA_CHECK(verify_rows >= 2 && verify_rows <= k_max_decode_m,
                              "Splash: invalid live verification budget");
             }
-            state_->host_pos_pinned[0] = static_cast<int64_t>(round_pos);
-            state_->host_pos_pinned[1] = static_cast<int64_t>(round_pos) + state_->rope_pos_delta;
             state_->cur_pos = round_pos;
-            CUDA_CHECK(cudaMemcpyAsync(state_->dev_pos, state_->host_pos_pinned,
-                                       2 * sizeof(int64_t), cudaMemcpyHostToDevice, stream_.get()));
-
-            if (!use_fast_topk) {
-                if (use_fast_greedy) {
-                    (void)run_decode_impl(verify_rows, true, true, HeadMode::pruned_argmax, 0,
-                                          tree_spec_dev);
-                } else {
-                    const float* scores = run_decode_impl(verify_rows, true, true,
-                                                          HeadMode::full_logits, 0, tree_spec_dev);
-                    // Seppia's sampler selects independently on each row using the
-                    // full target distribution, with one RNG counter per batch.
-                    // The tree walk follows the selected ID only on the accepted path.
-                    kernels::head::sample(scores, verify_rows, model_.vocab_size, model_.vocab_size,
-                                          sampler.params, rng, state_->dev_argmax, hws, stream_.get());
-                }
-                kernels::head::verify_accept_tree_greedy(
-                    state_->dev_argmax, tree_spec_dev, state_->dev_accept, state_->dev_tree_commit,
-                    state_->dev_emitted, stream_.get());
+            const bool mapped_round = state_->verify_io && !sampled_tree && !constrain_round &&
+                                      !modifier.is_active() && !use_fast_topk;
+            if (mapped_round) {
+                const auto head = use_fast_greedy ? HeadMode::pruned_argmax : HeadMode::full_logits;
+                (void)run_decode_impl(verify_rows, true, true, head, 0, tree_spec_dev, true);
+                ++splash_policy.mapped_rounds;
             } else {
-                (void)run_decode_impl(verify_rows, true, true, HeadMode::pruned_topk,
-                                      sampler.params.top_k, tree_spec_dev);
-                kernels::head::verify_accept_tree_topk(
-                    state_->dev_topk_ids, state_->dev_topk_vals, sampler.params.top_k,
-                    tree_spec_dev, sampler.params, rng.seed, rng.counter, state_->dev_accept,
-                    state_->dev_tree_commit, state_->dev_emitted, stream_.get());
+                state_->host_pos_pinned[0] = static_cast<int64_t>(round_pos);
+                state_->host_pos_pinned[1] = static_cast<int64_t>(round_pos) + state_->rope_pos_delta;
+                CUDA_CHECK(cudaMemcpyAsync(state_->dev_pos, state_->host_pos_pinned,
+                                           2 * sizeof(int64_t), cudaMemcpyHostToDevice, stream_.get()));
+
+                if (!use_fast_topk) {
+                    if (use_fast_greedy) {
+                        (void)run_decode_impl(verify_rows, true, true, HeadMode::pruned_argmax, 0,
+                                              tree_spec_dev);
+                    } else {
+                        const float* scores = run_decode_impl(verify_rows, true, true,
+                                                              HeadMode::full_logits, 0, tree_spec_dev);
+                        // Seppia's sampler selects independently on each row using the
+                        // full target distribution, with one RNG counter per batch.
+                        // The tree walk follows the selected ID only on the accepted path.
+                        kernels::head::sample(scores, verify_rows, model_.vocab_size, model_.vocab_size,
+                                              sampler.params, rng, state_->dev_argmax, hws, stream_.get());
+                    }
+                    kernels::head::verify_accept_tree_greedy(
+                        state_->dev_argmax, tree_spec_dev, state_->dev_accept, state_->dev_tree_commit,
+                        state_->dev_emitted, stream_.get());
+                } else {
+                    (void)run_decode_impl(verify_rows, true, true, HeadMode::pruned_topk,
+                                          sampler.params.top_k, tree_spec_dev);
+                    kernels::head::verify_accept_tree_topk(
+                        state_->dev_topk_ids, state_->dev_topk_vals, sampler.params.top_k,
+                        tree_spec_dev, sampler.params, rng.seed, rng.counter, state_->dev_accept,
+                        state_->dev_tree_commit, state_->dev_emitted, stream_.get());
+                }
+                CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
+                                           sizeof(kernels::head::AcceptResult), cudaMemcpyDeviceToHost,
+                                           stream_.get()));
+                CUDA_CHECK(cudaMemcpyAsync(state_->host_emitted_pinned, state_->dev_emitted,
+                                           static_cast<std::size_t>(k_max_decode_m) * sizeof(int32_t),
+                                           cudaMemcpyDeviceToHost, stream_.get()));
             }
-            CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
-                                       sizeof(kernels::head::AcceptResult), cudaMemcpyDeviceToHost,
-                                       stream_.get()));
-            CUDA_CHECK(cudaMemcpyAsync(state_->host_emitted_pinned, state_->dev_emitted,
-                                       static_cast<std::size_t>(k_max_decode_m) * sizeof(int32_t),
-                                       cudaMemcpyDeviceToHost, stream_.get()));
             if (!current) {
                 CUDA_CHECK(cudaMemcpyAsync(trace_bytes, tree_spec_dev,
                                            use_fit ? sizeof(Trace) : sizeof(kernels::TreeSpec),
                                            cudaMemcpyDeviceToHost, stream_.get()));
             }
             cuda::sync_download(stream_.get());
+
+            if (mapped_round) {
+                const auto* io = static_cast<const VerifyIO*>(state_->verify_io.data());
+                *state_->host_accept_pinned = io->result;
+                SEPPIA_CHECK(io->result.accepted >= 0 && io->result.accepted < verify_rows,
+                             "invalid mapped verification count");
+                std::copy_n(io->emitted, io->result.accepted + 1, state_->host_emitted_pinned);
+            }
 
             accepted = state_->host_accept_pinned->accepted;
             next_tok = state_->host_accept_pinned->next;

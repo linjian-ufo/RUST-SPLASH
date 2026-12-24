@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <atomic>
 #include <ctime>
+#include <cstdlib>
+#include <charconv>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -91,6 +93,7 @@ struct Runtime {
         const auto& t = p.last_tree;
         auto& drafter = j["drafter"];
         drafter["tree_policy"] = tree_policy;
+        if (p.nb_checkpoint) drafter["checkpoint"] = "DFLASH3-NB";
         if (p.draft_tokens > 0) {
             drafter["label"] = tree_policy == "seppia" ? "Tree-DFlash2" :
                                tree_policy == "splash" ? "DFlash2 · Splash" :
@@ -115,6 +118,13 @@ struct Runtime {
                        {"tree_enabled",p.tree_ready},{"tree_requested",p.tree},
                        {"experts_offloaded",p.offloaded},{"tree_temperature",splash_policy.tree_temperature},
                        {"depth_decay",splash_policy.depth_decay},{"tree_width",splash_policy.width}};
+        const auto& u=splash_policy;
+        j["splash"]["ultrafast"]={{"mask",u.ultra},{"prefill_chunk",u.chunk},
+            {"joint_hits",u.joint_hits},{"joint_captures",u.joint_captures},
+            {"joint_fallbacks",u.joint_fallbacks},{"mapped_rounds",u.mapped_rounds},
+            {"prefill_hits",u.prompt_hits},{"prefill_captures",u.prompt_captures},
+            {"prefill_fallbacks",u.prompt_fallbacks},{"image_hits",u.image_hits},
+            {"image_misses",u.image_misses},{"image_bytes",u.image_bytes}};
         if (p.unavailable) j["splash"]["tree_unavailable"] = p.unavailable;
         return j;
     }
@@ -314,6 +324,22 @@ SPLASH_EXPORT Runtime* splash_open(const char* raw, size_t len, Send cb, void* a
         const int draft_len=cfg.value("draft_len",0);
         if (draft_len>0) {o.drafter.max_tokens=draft_len;o.drafter.max_tokens_explicit=true;}
         splash_policy={};
+        splash_policy.chunk=chunk;
+        // Both local launchers share the DLL. Only the indexed NB checkpoint opts in.
+        if (o.drafter.weights_path && o.overrides.drafter==draft::Kind::dflash2 &&
+            std::filesystem::is_regular_file(*o.drafter.weights_path/"DFLASH3-NB.safetensors") &&
+            std::filesystem::is_regular_file(*o.drafter.weights_path/"model.safetensors.index.json") &&
+            !cfg.value("suffix",false)) {
+            splash_policy.nb_checkpoint=true;
+            unsigned mask=15;
+            if (const char* raw_mask=std::getenv("SEP_SPLASH_ULTRA")) {
+                const auto end=raw_mask+std::char_traits<char>::length(raw_mask);
+                const auto result=std::from_chars(raw_mask,end,mask);
+                if (result.ec!=std::errc{} || result.ptr!=end || mask>15)
+                    throw std::runtime_error("SEP_SPLASH_ULTRA must be an integer from 0 to 15");
+            }
+            splash_policy.ultra=mask;
+        }
         splash_policy.mapped_ple=cfg.value("mapped",true);
         splash_policy.compact_draft=cfg.value("compact_draft",true);
         splash_policy.tree=o.drafter.weights_path.has_value() && cfg.value("tree",true);

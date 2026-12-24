@@ -235,6 +235,8 @@ Qwen4Runtime::Qwen4Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan)
 Qwen4Runtime::~Qwen4Runtime() noexcept {
     graphs_.clear();
     wide_graphs_.clear();
+    prompt_graphs_.clear();
+    prompt_visits_.fill(0);
     vision_.reset();
     if (state_ && state_->ple_copy_stream) {
         cuda::drain_teardown(state_->ple_copy_stream.get());
@@ -273,6 +275,8 @@ void Qwen4Runtime::bind_drafter(draft::Drafter* drafter) {
     bound_tree_spec_dev_ = nullptr;
     graphs_.clear();
     wide_graphs_.clear();
+    prompt_graphs_.clear();
+    prompt_visits_.fill(0);
     tap_slot_.assign(static_cast<std::size_t>(model_.num_layers), -1);
     num_taps_ = 0;
     wants_raw_hc_ = false;
@@ -759,6 +763,9 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
             static_cast<std::size_t>(std::max(1, state_->num_gdn)) *
             sizeof(kernels::gdn::CommitLayerDesc);
         const std::size_t io_bytes = wide_desc_host_off + wide_desc_host_bytes;
+        if (splash_policy.enabled(mapped_verify)) {
+            if (auto io = cuda::try_map(sizeof(VerifyIO))) state_->verify_io = std::move(*io);
+        }
         auto pinned = cuda::try_pin(io_bytes);
         if (!pinned) {
             perf::state().note("unpinned_host", "qwen4: decode IO buffer fell back to pageable");
@@ -1004,6 +1011,8 @@ void Qwen4Runtime::grow_kv_mapped(int target_tokens) {
             if (weights_->set_moe_cache_slots(next_slots, stream_.get())) {
                 graphs_.clear();
                 wide_graphs_.clear();
+                prompt_graphs_.clear();
+                prompt_visits_.fill(0);
             }
             CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
         }
@@ -1066,7 +1075,12 @@ void Qwen4Runtime::shrink_kv_mapped(int target_tokens) {
     }
     if (next_slots > weights_->moe_cache_live_slots) {
         const int prev_slots = weights_->moe_cache_live_slots;
-        if (weights_->set_moe_cache_slots(next_slots, stream_.get())) graphs_.clear();
+        if (weights_->set_moe_cache_slots(next_slots, stream_.get())) {
+            graphs_.clear();
+            wide_graphs_.clear();
+            prompt_graphs_.clear();
+            prompt_visits_.fill(0);
+        }
         char msg[160];
         std::snprintf(msg, sizeof(msg),
                       "qwen4: kv-shrink %d -> %d tokens, moe-cache %d -> %d/%d slots",
@@ -1131,6 +1145,8 @@ void Qwen4Runtime::init_pruned_unembed() {
 void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {
     graphs_.clear();
     wide_graphs_.clear();
+    prompt_graphs_.clear();
+    prompt_visits_.fill(0);
     state_->pruned_unembed.reset();
     allocate_state(fitted_ctx_tokens);
     auto& policy = splash_policy;

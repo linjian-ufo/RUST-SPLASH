@@ -1,0 +1,12 @@
+test,profile,tree_policy,checkpoint,requests,failed,mask,joint_hits,joint_captures,joint_fallbacks,mapped_rounds,prefill_hits,prefill_captures,prefill_fallbacks,image_hits,image_misses,image_bytes
+splash,8,splash,DFLASH3-NB,17,0,15,207,9,0,131,5,1,0,2,2,3670016
+splash,1,splash,DFLASH3-NB,17,0,15,192,10,0,118,5,1,0,2,2,3670016
+splash,2,splash,DFLASH3-NB,17,0,15,225,9,0,126,5,1,0,2,2,3670016
+splash,6,splash,DFLASH3-NB,17,0,15,227,11,0,139,5,1,0,2,2,3670016
+splash,7,splash,DFLASH3-NB,17,0,15,216,9,0,131,5,1,0,2,2,3670016
+splash,9,splash,DFLASH3-NB,17,0,15,227,11,0,139,5,1,0,2,2,3670016
+auto,8,seppia,DFLASH3-NB,17,0,15,190,10,0,109,5,1,0,2,2,3670016
+legacy,8,splash,DFLASH3-NB,17,0,15,216,9,0,131,5,1,0,2,2,3670016
+fixed,8,fixed,DFLASH3-NB,31,0,15,834,20,0,780,5,1,0,2,2,3670016
+off,8,splash,DFLASH3-NB,2,0,0,0,0,0,0,0,0,0,0,0,0
+basic,8,seppia,DFlash2,2,0,0,0,0,0,0,0,0,0,0,0,0

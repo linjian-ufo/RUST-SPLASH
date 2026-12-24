@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <vector>
 
 namespace seppia::models::qwen4 {
 
@@ -112,6 +113,14 @@ class VisionEncoder {
     VisionWeights weights_;
     vision_host::LayerStreamer streamer_;
     double last_encode_ms_ = 0.0;
+    // Private to one projector instance. No persistent image storage or extra VRAM.
+    struct Frame {
+        int h, w;
+        bool pair;
+        std::vector<uint8_t> rgb, projected;
+        std::size_t bytes() const { return rgb.size() + projected.size(); }
+    };
+    std::vector<Frame> recent_;
 };
 
 }

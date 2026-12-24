@@ -177,6 +177,7 @@ struct GraphKey {
     HeadMode head_mode = HeadMode::full_logits;
     int pruned_top_k = 0;
     bool tree_mode = false;
+    bool mapped_round = false;
     bool operator==(const GraphKey&) const noexcept = default;
 };
 
@@ -192,7 +193,16 @@ struct WideGraphPayload {
     __nv_bfloat16* final_h = nullptr;
 };
 
+// The worker waits for the verification stream before reusing these addresses.
+struct alignas(64) VerifyIO {
+    int64_t pos[2];
+    int32_t previous[k_max_ple_ngram];
+    alignas(64) kernels::head::AcceptResult result;
+    int32_t emitted[k_max_decode_m];
+};
+
 struct State {
+    cuda::MappedHost verify_io;
     kv::Format kv_fmt = kv::Format::fp8;
     int max_ctx = 0;
     int mapped_ctx = 0;
@@ -569,7 +579,8 @@ class Qwen4Runtime final : public ModelRuntime {
                           const kernels::TreeSpec* tree_spec_dev = nullptr) const;
     const float* run_decode_impl(int m, bool allow_graph, bool deferred_commit,
                                  HeadMode head_mode = HeadMode::full_logits, int pruned_top_k = 0,
-                                 const kernels::TreeSpec* tree_spec_dev = nullptr);
+                                 const kernels::TreeSpec* tree_spec_dev = nullptr,
+                                 bool mapped_round = false);
     WidePassOut run_wide_layers(std::span<const int32_t> tokens, int pos0, int pinned_slot,
                                 bool record_taps, bool need_final_h);
     WideVerifyOut verify_wide_round(std::span<const int32_t> batch_tokens, int round_pos,
@@ -602,6 +613,9 @@ class Qwen4Runtime final : public ModelRuntime {
     model::GraphCache<GraphKey, std::monostate, 64> graphs_;
     model::GraphCache<WideGraphKey, WideGraphPayload, 32> wide_graphs_;
     std::vector<int> verify_widths_;
+    // Exact short-text layouts only, with a hard cap on resident graphs.
+    model::GraphCache<int, std::monostate, 2> prompt_graphs_;
+    std::array<unsigned char, 1025> prompt_visits_{};
     bool graphs_enabled_ = true;
 };
 

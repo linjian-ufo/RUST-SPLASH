@@ -14,6 +14,16 @@
 
 RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image, video and direct audio input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2, Tree-DFlash2 and target-model inference in C++ and CUDA. Both run in the same process.
 
+## DFLASH3-NB execution improvements
+
+[Seven techniques and setup](docs/ULTRAFAST.md) · [七项技术移植详解](docs/ULTRAFAST.zh-CN.md) · [Validation data](benchmarks/ultrafast.md)
+
+The CUDA backend now combines draft update and proposal, moves small greedy verification transfers into the graph, replays repeated short prompt shapes, and reuses identical images or ordered frame pairs. These changes adapt six ideas from [UltraFast-Embodied](https://github.com/ultrafast-embodied/ultrafast-embodied/tree/582229304b28c576f6187780c3dbcff95a3f6b34) to Qwen4. The seventh technique requires a robot action model.
+
+**Enable on a CUDA host.** Use `--draft-model ./DFLASH3-NB --drafter splash` with your configured model. The automatic tree policy also supports the indexed NB checkpoint. To check actual use, read `splash.ultrafast` from `/v1/stats`. Set `SEP_SPLASH_ULTRA=0` before startup to disable all four paths. Existing model files and API clients stay compatible.
+
+With a fixed eight-row tree, all 31 paired profile 8 checks matched the previous build in output digest, generated length and speculative rounds. The [runtime checks](benchmarks/ultrafast.md) cover both the Splash and automatic tree policies.
+
 ## Platforms
 
 | Platform | What runs here | Get started |

@@ -1,4 +1,5 @@
 #include "models/qwen4/vision.h"
+#include "models/qwen4/splash_policy.h"
 
 #include "core/cuda_check.h"
 #include "core/bump.h"
@@ -340,6 +341,26 @@ cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int 
     cuda::DeviceBuffer out(static_cast<std::size_t>(tiles_padded) * vk::k_llm_hidden *
                            sizeof(uint16_t));
 
+    const std::size_t raw_bytes = static_cast<std::size_t>(height_px) * width_px * 3 * planes;
+    constexpr std::size_t limit = 32u << 20;
+    const bool cacheable = splash_policy.enabled(frame_reuse) && raw_bytes + out.bytes() <= limit;
+    if (cacheable) {
+        for (auto it = recent_.begin(); it != recent_.end(); ++it) {
+            if (it->h != height_px || it->w != width_px || it->pair != temporal ||
+                it->projected.size() != out.bytes() || it->rgb.size() != raw_bytes ||
+                std::memcmp(it->rgb.data(), rgb, raw_bytes) != 0) continue;
+            CUDA_CHECK(cudaMemcpyAsync(out.data(), it->projected.data(), out.bytes(),
+                                       cudaMemcpyHostToDevice, stream_));
+            cuda::sync_setup(stream_);
+            std::rotate(recent_.begin(), it, it+1);
+            ++splash_policy.image_hits;
+            last_encode_ms_ = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            return out;
+        }
+        ++splash_policy.image_misses;
+    }
+
     auto run_pass = [&](nn::Ctx& c) {
         auto inv_freq = c.alloc<float>(1, vk::k_rope_freqs);
         auto h = c.alloc<float>(sp, vk::k_hidden);
@@ -501,6 +522,26 @@ cuda::DeviceBuffer VisionEncoder::encode(const uint8_t* rgb, int height_px, int 
     nn::Ctx c = nn::Ctx::over(work.data(), work.bytes(), stream_);
     run_pass(c);
     cuda::sync_setup(stream_);
+    if (cacheable) {
+        std::size_t used = 0;
+        for (const auto& frame : recent_) used += frame.bytes();
+        while (!recent_.empty() && (recent_.size() >= 4 || used + raw_bytes + out.bytes() > limit)) {
+            used -= recent_.back().bytes();
+            recent_.pop_back();
+        }
+        splash_policy.image_bytes = used;
+        try {
+            Frame frame{height_px, width_px, temporal, std::vector<uint8_t>(rgb, rgb+raw_bytes),
+                        std::vector<uint8_t>(out.bytes())};
+            CUDA_CHECK(cudaMemcpyAsync(frame.projected.data(), out.data(), out.bytes(),
+                                       cudaMemcpyDeviceToHost, stream_));
+            cuda::sync_setup(stream_);
+            recent_.insert(recent_.begin(), std::move(frame));
+            splash_policy.image_bytes += raw_bytes + out.bytes();
+        } catch (const std::bad_alloc&) {
+            // Optional cache. The original projection is already complete.
+        }
+    }
     last_encode_ms_ =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return out;

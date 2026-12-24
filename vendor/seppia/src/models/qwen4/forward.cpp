@@ -1895,7 +1895,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
 
 const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_snapshots,
                                            HeadMode head_mode, int pruned_top_k,
-                                           const kernels::TreeSpec* tree_spec_dev) {
+                                           const kernels::TreeSpec* tree_spec_dev, bool mapped_round) {
     SEPPIA_CHECK(m >= 1 && m <= k_max_decode_m, "qwen4: decode width out of range");
     ensure_kv_capacity(state_->cur_pos + m);
 
@@ -1916,6 +1916,16 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
             stage_ple_from_history(tok_span);
             state_->ple_ready_event.wait(stream_.get());
         }
+    } else if (mapped_round) {
+        auto* io = static_cast<VerifyIO*>(state_->verify_io.data());
+        io->pos[0] = state_->cur_pos;
+        io->pos[1] = io->pos[0] + state_->rope_pos_delta;
+        const int prev = ple_uva ? std::max(0, weights_->ple_table.params().ngram_size - 1) : 0;
+        SEPPIA_CHECK(prev <= k_max_ple_ngram, "invalid PLE history size");
+        for (int i = 0; i < prev; ++i) {
+            const int index = static_cast<int>(state_->token_history.size()) - prev + i;
+            io->previous[i] = index >= 0 ? state_->token_history[index] : -1;
+        }
     } else if (ple_uva) {
         upload_ple_prev_from_history();
     }
@@ -1927,21 +1937,34 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
     const int top_blocks = idx_budget / idx_ratio;
     const bool sparse_qsa = top_blocks > 0 && ((state_->cur_pos + m) / idx_ratio) > top_blocks;
 
+    auto dispatch = [&] {
+        nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
+                                  state_->decode_scratch.capacity_bytes(), stream_.get());
+        auto* io = static_cast<VerifyIO*>(state_->verify_io.device_ptr());
+        if (mapped_round) {
+            const int prev = ple_uva ? std::max(0, weights_->ple_table.params().ngram_size - 1) : 0;
+            kernels_q4::stage_tree_inputs(io->pos, io->previous, prev,
+                                          state_->dev_pos, state_->dev_ple_prev, c.stream);
+        }
+        emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
+                         tree_spec_dev);
+        if (mapped_round) {
+            if (head_mode != HeadMode::pruned_argmax) {
+                const kernels::head::Workspace ws{state_->head_scratch, state_->head_scratch_bytes,
+                                                   state_->head_counters, state_->head_counter_bytes};
+                kernels::head::argmax(state_->dev_logits, m, model_.vocab_size,
+                                      model_.vocab_size, state_->dev_argmax, ws, c.stream);
+            }
+            kernels::head::verify_accept_tree_greedy(state_->dev_argmax, tree_spec_dev,
+                &io->result, state_->dev_tree_commit, io->emitted, c.stream);
+        }
+    };
+
     if (use_graph) {
         const GraphKey key{m, record_snapshots, sparse_qsa, head_mode,
-                           head_mode == HeadMode::pruned_topk ? pruned_top_k : 0, is_tree};
-        const auto r = model::capture_or_replay(graphs_, key, stream_.get(), [&] {
-            nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
-                                      state_->decode_scratch.capacity_bytes(), stream_.get());
-            emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
-                             tree_spec_dev);
-        });
-        if (r.status == model::GraphReplay::fallback) {
-            nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
-                                      state_->decode_scratch.capacity_bytes(), stream_.get());
-            emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
-                             tree_spec_dev);
-        }
+                           head_mode == HeadMode::pruned_topk ? pruned_top_k : 0, is_tree, mapped_round};
+        const auto r = model::capture_or_replay(graphs_, key, stream_.get(), dispatch);
+        if (r.status == model::GraphReplay::fallback) dispatch();
         const bool ok = (r.status != model::GraphReplay::fallback);
         if (is_tree) {
             auto& tree = splash_policy.last_tree;
@@ -1964,10 +1987,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
                 perf::state().decode_graph.hit(false, "disabled by config", false);
             }
         }
-        nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
-                                  state_->decode_scratch.capacity_bytes(), stream_.get());
-        emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
-                         tree_spec_dev);
+        dispatch();
     }
 
     if (state_->has_ple && !ple_uva && !is_tree) {
@@ -2630,23 +2650,46 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                                           c.stream);
         }
 
-        bool hc_norm_valid = false;
-        bool hc_q8_valid = false;
-        for (int il = 0; il < model_.num_layers; ++il) {
-            if (il == ple_layer && !ple_uva) {
-                if (ple_layer > 0) stage_chunk_ple();
-                state_->ple_ready_event.wait(stream_.get());
+        // Inputs and the output head are outside the graph. Capture only a
+        // repeated first chunk with the very same layout, no padding or KV reuse.
+        const auto layers = [&] {
+            auto scope = c.scope();
+            bool hc_norm_valid = false;
+            bool hc_q8_valid = false;
+            for (int il = 0; il < model_.num_layers; ++il) {
+                if (il == ple_layer && !ple_uva) {
+                    if (ple_layer > 0) stage_chunk_ple();
+                    state_->ple_ready_event.wait(stream_.get());
+                }
+                run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
+                          next_layer_norm_w(il, model_.num_layers, false), false, pos0, nullptr,
+                          has_images ? mrope_dev.data : nullptr, true, false, nullptr,
+                          record_taps ? taps.data : nullptr,
+                          ple_uva ? ple_tok_dev.data : nullptr, acoustic);
+                if (state_->has_ple && !ple_uva && il == ple_layer) {
+                    state_->ple_consumed_event.record(stream_.get());
+                    state_->ple_dev_in_use = true;
+                }
             }
-            run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
-                      next_layer_norm_w(il, model_.num_layers, false), false, pos0, nullptr,
-                      has_images ? mrope_dev.data : nullptr, true, false, nullptr,
-                      record_taps ? taps.data : nullptr,
-                      ple_uva ? ple_tok_dev.data : nullptr, acoustic);
-            if (state_->has_ple && !ple_uva && il == ple_layer) {
-                state_->ple_consumed_event.record(stream_.get());
-                state_->ple_dev_in_use = true;
+        };
+        const bool eligible = splash_policy.enabled(repeated_prefill) && graphs_enabled_ &&
+            n >= 16 && n <= 1024 && pos0 == 0 && n == total && ple_uva && record_taps &&
+            !has_images && req.audio.empty() && !weights_->embed_on_host && !splash_policy.offloaded;
+        bool replayed = false;
+        if (eligible) {
+            auto& visits = prompt_visits_[n];
+            if (visits < 3) ++visits;
+            if (visits == 3 && (prompt_graphs_.contains(n) || prompt_graphs_.entries.size() < 2)) {
+                const auto r = model::capture_or_replay(prompt_graphs_, n, c.stream, layers);
+                replayed = r.status != model::GraphReplay::fallback;
+                if (!replayed) {
+                    ++splash_policy.prompt_fallbacks;
+                    visits = 255; // Avoid retrying an unsupported layout every request.
+                } else if (r.status == model::GraphReplay::hit) ++splash_policy.prompt_hits;
+                else ++splash_policy.prompt_captures;
             }
         }
+        if (!replayed) layers();
 
         const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];
         if (record_taps && last_slot >= 0) {

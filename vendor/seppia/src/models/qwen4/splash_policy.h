@@ -13,7 +13,19 @@ struct TreeStats {
     std::array<unsigned, 9> histogram{};
     const char* fallback = nullptr;
 };
+enum UltraPath : unsigned {
+    joint_draft = 1, mapped_verify = 2, repeated_prefill = 4, frame_reuse = 8
+};
+
 struct SplashPolicy {
+    unsigned ultra = 0;
+    int chunk = 0;
+    unsigned long long joint_hits = 0, joint_captures = 0, joint_fallbacks = 0;
+    unsigned long long mapped_rounds = 0;
+    unsigned long long prompt_hits = 0, prompt_captures = 0, prompt_fallbacks = 0;
+    unsigned long long image_hits = 0, image_misses = 0, image_bytes = 0;
+    bool enabled(UltraPath path) const noexcept { return (ultra & path) != 0; }
+    bool nb_checkpoint = false;
     bool mapped_ple = true;
     bool tree = true;
     bool seppia_tree = false;

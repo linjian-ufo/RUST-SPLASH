@@ -15,6 +15,19 @@
 #include <type_traits>
 
 namespace seppia::models::qwen4::kernels_q4 {
+__global__ void stage_tree_inputs_kernel(const int64_t* pos, const int32_t* prev, int n,
+                                         int64_t* out_pos, int32_t* out_prev) {
+    const int lane = threadIdx.x;
+    if (lane < 2) out_pos[lane] = pos[lane];
+    if (lane < n) out_prev[lane] = prev[lane];
+}
+
+void stage_tree_inputs(const int64_t* position, const int32_t* previous, int count,
+                       int64_t* dev_pos, int32_t* dev_prev, cudaStream_t stream) {
+    stage_tree_inputs_kernel<<<1,32,0,stream>>>(position, previous, count, dev_pos, dev_prev);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 namespace {
 
 constexpr int k_threads = 256;

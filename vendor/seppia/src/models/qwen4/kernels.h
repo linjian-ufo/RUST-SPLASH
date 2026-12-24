@@ -13,6 +13,10 @@
 
 namespace seppia::models::qwen4::kernels_q4 {
 
+// One warp reads the mapped round descriptor at graph entry.
+void stage_tree_inputs(const int64_t* position, const int32_t* previous, int count,
+                       int64_t* dev_pos, int32_t* dev_prev, cudaStream_t stream);
+
 void broadcast_hc_init(const __nv_bfloat16* embed, __nv_bfloat16* hc_state, int tokens, int hidden,
                        int hc_count, cudaStream_t stream);
 

@@ -19,6 +19,7 @@
 
 #ifdef SEPPIA_HAS_CUDA
 #include "core/graph.h"
+#include "models/common/graph.h"
 #include "core/heap.h"
 #include "core/memory.h"
 #include "nn/linear.h"
@@ -461,6 +462,12 @@ class DFlash2 final : public draft::Drafter {
     std::array<cuda::Graph, k_max_block_size> commit_graphs_{};
     bool graph_ready_ = false;
     bool tree_graph_ready_ = false;
+    struct AdvanceKey {
+        int rows, tier;
+        const uint16_t* taps;
+        bool operator==(const AdvanceKey&) const noexcept = default;
+    };
+    model::GraphCache<AdvanceKey, std::monostate, 24> advance_graphs_;
 
     bool tree_mode_ = false;
     float tree_temp_ = 0.0f;

@@ -1881,10 +1881,15 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
         suffix_hint_ = {};
         const std::size_t tap_stride =
             static_cast<std::size_t>(cfg_.num_taps()) * static_cast<std::size_t>(cfg_.hidden_size);
-        CUDA_CHECK(cudaMemcpyAsync(commit_taps_stage_dev_, verified_taps_bf16_dev,
-                                   static_cast<std::size_t>(commit_rows) * tap_stride *
-                                       sizeof(__nv_bfloat16),
-                                   cudaMemcpyDeviceToDevice, stream));
+        auto& policy = models::qwen4::splash_policy;
+        const bool joint = use_tree && policy.enabled(models::qwen4::joint_draft);
+        auto stage_taps = [&] {
+            CUDA_CHECK(cudaMemcpyAsync(commit_taps_stage_dev_, verified_taps_bf16_dev,
+                                       static_cast<std::size_t>(commit_rows) * tap_stride *
+                                           sizeof(__nv_bfloat16),
+                                       cudaMemcpyDeviceToDevice, stream));
+        };
+        if (!joint) stage_taps();
         if (verified_tokens_dev != nullptr && !embed_on_host_) {
             kernels::set_advance_params(params_dev_, 0, verified_tokens_dev + (commit_rows - 1),
                                         cfg_.mask_token_id, cfg_.block_size,
@@ -1913,6 +1918,26 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                         tree_max_width_, hint);
         }
         sync_active_shortlist(stream);
+        if (joint) {
+            // Both phases execute in order on the caller's stream. The verified
+            // taps stay live through this replay. Never capture request parameters.
+            const AdvanceKey key{commit_rows, active_tier_, verified_taps_bf16_dev};
+            const auto result = model::capture_or_replay(advance_graphs_, key, stream, [&] {
+                nn::Ctx commit = nn::Ctx::over(scratch_base_, scratch_bytes_, stream);
+                run_commit_chunk(commit, reinterpret_cast<const __nv_bfloat16*>(key.taps),
+                                 key.rows, &params_dev_->commit_start_pos, 0);
+                nn::Ctx proposal = nn::Ctx::over(scratch_base_, scratch_bytes_, stream);
+                run_draft_pass(proposal, key.tier, true);
+            });
+            if (result.status != model::GraphReplay::fallback) {
+                if (result.status == model::GraphReplay::hit) ++policy.joint_hits;
+                else ++policy.joint_captures;
+                length_ = next_pos;
+                return make_proposal(eff_temp > 0.0f);
+            }
+            ++policy.joint_fallbacks;
+            stage_taps();
+        }
         commit_graphs_[static_cast<std::size_t>(commit_rows - 1)].launch(stream);
         if (use_tree) {
             ensure_tree_graph(stream);
