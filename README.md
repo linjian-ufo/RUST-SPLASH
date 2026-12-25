@@ -2,7 +2,7 @@
 
 **Rust + CUDA inference on Windows and Linux, with browser and API access from macOS. Supports compatible NVIDIA GeForce RTX 30, 40 and 50 series, workstation and data center GPUs.**
 
-RUST-SPLASH reaches **[700–800 tok/s on coding tasks](#coding-decode-speed)** with **Qwen4-35B-A3B** and the [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB) draft on an **RTX 4090 D 48 GB**. The Q4 benchmark measured **759.80 tok/s** across 60 code completions.
+RUST-SPLASH reaches **[700–800 tok/s on coding tasks](#coding-decode-speed)** with **Qwen4-35B-A3B** and the [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB) draft on an **RTX 4090 D 48 GB**. The Q4 benchmark measured **759.80 tok/s** across 60 code completions. [Watch the Python demo](#python-coding-demo)
 
 **Hugging Face downloads** · [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB) for RUST-SPLASH on Windows or Linux · [DFLASH3-NB-MLX](https://huggingface.co/linjian257/DFLASH3-NB-MLX) for local oMLX on Apple silicon
 
@@ -28,9 +28,15 @@ RUST-SPLASH uses **Qwen4-35B-A3B** to verify code tokens proposed by **[DFLASH3-
 
 On the **RTX 4090 D 48 GB**, RUST-SPLASH ran 20 HumanEval prompts three times with the AD-IQ4_XS target. The rounds measured 766.55, 756.20 and 756.74 tok/s, for **759.80 tok/s pooled** across 60 responses. The [benchmark data](benchmarks/q4-drafts.csv) covers only the 48 GB card. GPU model, CPU offload and prompt length can all affect speed.
 
-In a **Python coding demo**, the chat interface showed **749.8 tok/s** and **844.6 tok/s** on two completions of `has_close_elements`. A single response can exceed the typical range. The recording shows the `DFlash2` label without the checkpoint name. To confirm the loaded draft in the current build, check `drafter.checkpoint` for `DFLASH3-NB` in [`/v1/stats`](native/bridge.cpp#L95-L100).
-
 The Q4 benchmark measures decode speed from the first streamed token to the last. It excludes the initial wait and measures throughput only.
+
+### Python coding demo
+
+[**Watch the recording**](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4) · [Download the original MP4](https://github.com/linjian-ufo/RUST-SPLASH/raw/refs/heads/main/media/coding-decode.mp4) · 24.6 seconds · 1.25 MB
+
+[![Python completion of has_close_elements showing 749.8 tok/s in RUST-SPLASH](media/coding-decode.png)](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4)
+
+The chat interface shows two completions of `has_close_elements`, with **749.8 tok/s** at [00:07](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4#t=7) and **844.6 tok/s** at [00:19](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4#t=19). A single response can exceed the typical range. The recording shows the `DFlash2` label without the checkpoint name. To confirm the loaded draft in the current build, check `drafter.checkpoint` for `DFLASH3-NB` in [`/v1/stats`](native/bridge.cpp#L95-L100).
 
 ## DFLASH3-NB execution improvements
 
