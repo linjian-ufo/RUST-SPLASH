@@ -32,11 +32,11 @@ The Q4 benchmark measures decode speed from the first streamed token to the last
 
 ### Python coding demo
 
-[**Watch the recording**](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4) · [Download the original MP4](https://github.com/linjian-ufo/RUST-SPLASH/raw/refs/heads/main/media/coding-decode.mp4) · 24.6 seconds · 1.25 MB
+[**Watch the recording via jsDelivr**](https://cdn.jsdelivr.net/gh/linjian-ufo/RUST-SPLASH@aa10cbb5bb90e086f3e672038d3f84e83deccb05/media/coding-decode.mp4) · [Download the original MP4](https://github.com/linjian-ufo/RUST-SPLASH/raw/refs/heads/main/media/coding-decode.mp4) · 24.6 seconds · 1.25 MB
 
-[![Python completion of has_close_elements showing 749.8 tok/s in RUST-SPLASH](media/coding-decode.png)](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4)
+[![Python completion of has_close_elements showing 749.8 tok/s in RUST-SPLASH](media/coding-decode.png)](https://cdn.jsdelivr.net/gh/linjian-ufo/RUST-SPLASH@aa10cbb5bb90e086f3e672038d3f84e83deccb05/media/coding-decode.mp4)
 
-The chat interface shows two completions of `has_close_elements`, with **749.8 tok/s** at [00:07](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4#t=7) and **844.6 tok/s** at [00:19](https://raw.githubusercontent.com/linjian-ufo/RUST-SPLASH/main/media/coding-decode.mp4#t=19). A single response can exceed the typical range. The recording shows the `DFlash2` label without the checkpoint name. To confirm the loaded draft in the current build, check `drafter.checkpoint` for `DFLASH3-NB` in [`/v1/stats`](native/bridge.cpp#L95-L100).
+The chat interface shows two completions of `has_close_elements`, with **749.8 tok/s** at [00:07](https://cdn.jsdelivr.net/gh/linjian-ufo/RUST-SPLASH@aa10cbb5bb90e086f3e672038d3f84e83deccb05/media/coding-decode.mp4#t=7) and **844.6 tok/s** at [00:19](https://cdn.jsdelivr.net/gh/linjian-ufo/RUST-SPLASH@aa10cbb5bb90e086f3e672038d3f84e83deccb05/media/coding-decode.mp4#t=19). A single response can exceed the typical range. The recording shows the `DFlash2` label without the checkpoint name. To confirm the loaded draft in the current build, check `drafter.checkpoint` for `DFLASH3-NB` in [`/v1/stats`](native/bridge.cpp#L95-L100).
 
 ## DFLASH3-NB execution improvements
 
