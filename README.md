@@ -2,6 +2,8 @@
 
 **Rust + CUDA inference on Windows and Linux, with browser and API access from macOS. Supports compatible NVIDIA GeForce RTX 30, 40 and 50 series, workstation and data center GPUs.**
 
+RUST-SPLASH reaches **[700–800 tok/s on coding tasks](#coding-decode-speed)** with **Qwen4-35B-A3B** and the [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB) draft on an **RTX 4090 D 48 GB**. The Q4 benchmark measured **759.80 tok/s** across 60 code completions.
+
 **Hugging Face downloads** · [DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB) for RUST-SPLASH on Windows or Linux · [DFLASH3-NB-MLX](https://huggingface.co/linjian257/DFLASH3-NB-MLX) for local oMLX on Apple silicon
 
 > I asked **GTP 6.3 Astra** in continuous mode to refactor Seppia and Splash into one Rust-based engine. I wanted Splash to decide which request runs next and how much draft work to verify, while Seppia handles the GPU work. That became RUST-SPLASH.
@@ -10,9 +12,25 @@
 >
 > — linjian-ufo
 
-[Platforms](#platforms) · [Draft downloads](#draft-model-downloads) · [Q4 draft comparison](#q4-draft-comparison) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
+[Coding speed](#coding-decode-speed) · [Platforms](#platforms) · [Draft downloads](#draft-model-downloads) · [Q4 draft comparison](#q4-draft-comparison) · [Live listening](#live-listening) · [GPU support](#gpu-support) · [Live streams](#live-streams) · [Video understanding](#video-understanding) · [Benchmark results](benchmarks/README.md) · [Download CSV](benchmarks/results.csv) · [Build and run](#build-and-run) · [Licenses](NOTICE.md)
 
 RUST-SPLASH runs Qwen4-35B-A3B on a single NVIDIA GPU. It includes an English chat interface, streaming HTTP APIs, image, video and direct audio input, and up to 512K context when memory permits. Rust owns the request queue, model lifecycle, API and adaptive verification budget. A modified Seppia library handles tokenization, vision, DFlash2, Tree-DFlash2 and target-model inference in C++ and CUDA. Both run in the same process.
+
+## Coding decode speed
+
+RUST-SPLASH uses **Qwen4-35B-A3B** to verify code tokens proposed by **[DFLASH3-NB](https://huggingface.co/linjian257/DFLASH3-NB)**. The table shows the maintainer’s reported ranges for code generation.
+
+| GPU memory | Reported coding decode speed | Test coverage |
+| --- | ---: | --- |
+| **48 GB** | **700–800 tok/s** | RTX 4090 D · [Three-round Q4 benchmark](benchmarks/q4-drafts.md#three-rounds) |
+| **24 GB** | **300–400 tok/s** | Maintainer report · GPU model unspecified |
+| **16 GB** | **150–200 tok/s** | Maintainer report · GPU model unspecified |
+
+On the **RTX 4090 D 48 GB**, RUST-SPLASH ran 20 HumanEval prompts three times with the AD-IQ4_XS target. The rounds measured 766.55, 756.20 and 756.74 tok/s, for **759.80 tok/s pooled** across 60 responses. The [benchmark data](benchmarks/q4-drafts.csv) covers only the 48 GB card. GPU model, CPU offload and prompt length can all affect speed.
+
+In a **Python coding demo**, the chat interface showed **749.8 tok/s** and **844.6 tok/s** on two completions of `has_close_elements`. A single response can exceed the typical range. The recording shows the `DFlash2` label without the checkpoint name. To confirm the loaded draft in the current build, check `drafter.checkpoint` for `DFLASH3-NB` in [`/v1/stats`](native/bridge.cpp#L95-L100).
+
+The Q4 benchmark measures decode speed from the first streamed token to the last. It excludes the initial wait and measures throughput only.
 
 ## DFLASH3-NB execution improvements
 
